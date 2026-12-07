@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.8.6"
+VERSION = "1.8.8"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -431,7 +431,10 @@ async def search_united(page, trip):
                 break
         if not stream.get("body"):
             body = await tab.inner_text("body")
-            if re.search(r"can't process|restart your search|no flights", body, re.I):
+            # "Can't process" / "restart your search" is United pushing back on rapid searches, not an empty route
+            if re.search(r"can't process|restart your search", body, re.I):
+                return None, "error", "United couldn't process the search; it will be retried."
+            if re.search(r"no flights", body, re.I):
                 return None, "no_flights", "United has no flights on this route for these dates."
             return None, "error", f"United returned no fares (page: {await tab.title()})"
     finally:

@@ -259,7 +259,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
         <p class="switch">Already a member? <button class="btn link" data-go="signin">Sign in</button></p>
       </div>
       <div class="how">
-        <div class="card"><b>1. Add a trip</b><span>Airports, dates, and optionally the exact Delta flights you want.</span></div>
+        <div class="card"><b>1. Add a trip</b><span>Airports, dates, and optionally the exact flights you want.</span></div>
         <div class="card"><b>2. We watch it</b><span>You'll see today's fare in a minute or two, then we check every morning and evening.</span></div>
         <div class="card"><b>3. Get an email</b><span>Whenever the price changes, or drops below your target.</span></div>
       </div>
@@ -477,7 +477,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.8.7';
+const VERSION = '1.8.8';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -815,7 +815,7 @@ function overview(list){
     const delta = last && prev ? last.price - prev.price : 0;
     const chg = !last ? null : delta > 0 ? ['▲ ' + money(delta), 'up'] : delta < 0 ? ['▼ ' + money(-delta), 'down'] : ['no change', 'flat'];
     const status = t.check_pending ? el('span', { class: 'pill' }, 'checking…')
-      : PROBLEMS[t.status] ? el('span', { class: 'pill bad' }, PROBLEMS[t.status])
+      : problemText(t) ? el('span', { class: 'pill bad' }, problemText(t))
       : h.length ? el('span', { class: 'pill ok' }, 'tracking') : el('span', { class: 'pill' }, 'waiting');
     const stop = e => e.stopPropagation();
     const archive = el('button', { class: 'btn', onclick: async e => {
@@ -837,7 +837,7 @@ function overview(list){
         ? el('div', { class: 'prices' }, el('span', { class: 'big' }, money(last.price)),
             el('span', { class: 'chg ' + chg[1] }, chg[0]),
             el('span', { class: 'low' }, `lowest ${money(Math.min(...h.map(r => r.price)))}`))
-        : el('div', { class: 'route' }, t.check_pending ? 'Getting the first price from Delta…' : 'No price yet'),
+        : el('div', { class: 'route' }, t.check_pending ? `Getting the first price from ${airlineName(t)}…` : 'No price yet'),
       el('div', { class: 'acts' },
         el('button', { class: 'btn', onclick: e => { stop(e); openTrip(t); } }, 'Edit'), archive, del));
   };
@@ -862,7 +862,7 @@ function archivedList(list){
 function emptyView(){
   return el('div', { class: 'card empty' },
     el('h2', {}, 'No trips yet'),
-    el('p', {}, "Add a Delta trip and you'll see its price in a minute or two."),
+    el('p', {}, "Add a trip and you'll see its price in a minute or two."),
     el('button', { class: 'btn primary', onclick: () => openTrip() }, '+ Add your first trip'));
 }
 const money = v => '$' + Math.round(v).toLocaleString();
@@ -913,12 +913,15 @@ async function findLogos(){
   }));
 }
 const CABIN = { main_basic: 'Main Basic', main_classic: 'Main Classic', main_extra: 'Main Extra', comfort: 'Comfort+', first: 'First' };
+// Each problem names the trip's own airline
 const PROBLEMS = {
-  flights_not_found: "Those flights aren't available",
-  cabin_unavailable: 'That cabin isn’t available',
-  no_flights: 'No Delta flights found',
-  airport_not_served: 'Delta doesn’t fly there',
+  flights_not_found: () => "Those flights aren't available",
+  cabin_unavailable: () => 'That cabin isn’t available',
+  no_flights: name => `No ${name} flights found`,
+  airport_not_served: name => `${name} doesn’t fly there`,
 };
+const airlineName = t => airlineInfo(t.airline || 'DL').name;
+const problemText = t => PROBLEMS[t.status]?.(airlineName(t));
 
 function tripView(t){
   const bits = [`${t.origin} → ${t.destination}`, `${fmtDate(t.travel_date)} – ${fmtDate(t.return_date)}`,
@@ -928,8 +931,8 @@ function tripView(t){
   const head = el('div', { class: 'trip-head' }, el('h2', {}, logo(t.airline || 'DL'), ' ', t.label),
     el('div', { class: 'right' }, el('span', { class: 'sub' }, bits.join('  ·  ')),
       el('button', { class: 'btn', onclick: () => openTrip(t) }, 'Edit')));
-  const problem = PROBLEMS[t.status] && !t.check_pending
-    ? el('div', { class: 'card banner' }, el('b', {}, PROBLEMS[t.status]),
+  const problem = problemText(t) && !t.check_pending
+    ? el('div', { class: 'card banner' }, el('b', {}, problemText(t)),
         `${t.status_detail || ''} Check the details with Edit, or remove this trip.`)
     : null;
   const settings = t.archived ? archivedSettings(t) : settingsView(t);
@@ -941,7 +944,7 @@ function tripView(t){
     const job = polling.get(t.id);
     let box;
     if (t.check_pending && !job?.slow) {
-      box = el('div', { class: 'card pending checking' }, 'Checking Delta for the current fare…',
+      box = el('div', { class: 'card pending checking' }, `Checking ${airlineName(t)} for the current fare…`,
         el('span', { class: 'hint' }, 'This usually takes a minute or two. You can leave this page; the price will be here when you come back.'));
     } else if (t.check_pending) {
       box = el('div', { class: 'card pending' }, 'The first check is taking longer than usual.',

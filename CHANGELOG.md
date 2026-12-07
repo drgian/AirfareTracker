@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.8 (2026-12-07)
+
+- Fix: trip messages always said "Delta" — "No Delta flights found", "Delta doesn't fly there", "Checking Delta for
+  the current fare…" and "Getting the first price from Delta…" — even on American, United and Southwest trips.
+  They now name the trip's own airline. The empty-trips and how-it-works copy no longer say Delta either.
+- Fix: when United answered a burst of searches with its "can't process this request / restart your search" page,
+  the tracker recorded the route as having no flights. That page is United pushing back, not an empty route, so it
+  now counts as a temporary error and is retried, with no red warning on the trip.
+- Ops (no code): the PC's 8 AM / 6 PM task triggers were stored with a fixed -05:00/-04:00 offset, so after daylight
+  saving ended on 1 November the checks ran at 7 AM / 5 PM and the watchdog emailed "didn't save any prices" for
+  every one. The triggers are now plain local times, so they follow daylight saving.
+
 ## 1.8.7 (2026-10-18)
 
 - Research and Analysis are now one tab, called Research. The route cards come first, with the analysis charts and
