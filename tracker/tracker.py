@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.8.8"
+VERSION = "1.8.9"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -454,7 +454,9 @@ async def search_united(page, trip):
         if pinned and flights != pinned:
             continue
         matched = True
-        for prod in flight.get("products", []):
+        # Some fares come nested inside another: standard Economy sits under each Basic Economy product
+        products = [n for top in flight.get("products", []) for n in [top, *(top.get("nestedProducts") or [])]]
+        for prod in products:
             if prod.get("productType") not in wanted:
                 continue
             price = next((pr.get("amount") for pr in prod.get("prices", [])

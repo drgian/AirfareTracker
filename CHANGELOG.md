@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.9 (2026-12-07)
+
+- Fix: United Economy trips never got a price. United's fare stream nests the standard Economy fare inside each
+  Basic Economy product (and the unrestricted fares inside their parents), and the tracker only read the top-level
+  products, so it reported "United Economy isn't available". It now reads the nested products too. On GRR-CZM
+  29 Jan-6 Feb the cheapest United Economy fare is $735, against $605 for Basic Economy.
+
 ## 1.8.8 (2026-12-07)
 
 - Fix: trip messages always said "Delta" — "No Delta flights found", "Delta doesn't fly there", "Checking Delta for
