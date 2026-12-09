@@ -174,6 +174,8 @@ body.dev{padding-top:22px}
 .ov-card .chg{font-weight:650;font-variant-numeric:tabular-nums}
 .ov-card .chg.up{color:var(--up)}.ov-card .chg.down{color:var(--down)}.ov-card .chg.flat{color:var(--muted)}
 .ov-card .low{color:var(--lo);font-size:.86rem;font-weight:600}
+.legs{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:.84rem;color:var(--muted)}
+.legs b{color:var(--text);font-weight:600}
 .ov-card .acts{display:flex;gap:6px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:10px;margin-top:auto}
 .ov-card .acts .btn{padding:5px 12px}
 .tab.overview-tab{font-weight:700}
@@ -477,7 +479,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.8.10';
+const VERSION = '1.9.0';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -838,6 +840,7 @@ function overview(list){
             el('span', { class: 'chg ' + chg[1] }, chg[0]),
             el('span', { class: 'low' }, `lowest ${money(Math.min(...h.map(r => r.price)))}`))
         : el('div', { class: 'route' }, t.check_pending ? `Getting the first price from ${airlineName(t)}…` : 'No price yet'),
+      last && legsView(last),
       el('div', { class: 'acts' },
         el('button', { class: 'btn', onclick: e => { stop(e); openTrip(t); } }, 'Edit'), archive, del));
   };
@@ -867,6 +870,23 @@ function emptyView(){
 }
 const money = v => '$' + Math.round(v).toLocaleString();
 const when = iso => new Date(iso + 'Z');
+// '14:05' -> '2:05 PM'; 233 -> '3h 53m'
+const clock = t => { const [h, m] = t.split(':').map(Number); return `${(h + 11) % 12 + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+const dur = m => m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+// One direction as '1 stop · IAH 3h 53m · 6:00 AM → 3:42 PM' (layovers come as 'IAH 233 / ATL 95')
+function legText(stops, layovers, dep, arr){
+  const n = parseInt(stops, 10);
+  return [isNaN(n) ? '' : n === 0 ? 'Nonstop' : `${n} stop${n > 1 ? 's' : ''}`,
+    (layovers || '').split(' / ').filter(Boolean).map(x => { const [a, m] = x.split(' '); return `${a} ${dur(+m)}`; }).join(', '),
+    dep && arr ? `${clock(dep)} → ${clock(arr)}` : ''].filter(Boolean).join(' · ');
+}
+// Outbound and (when we have it) return for one priced check
+function legsView(r){
+  const rows = [['Out', legText(r.stops, r.layovers, r.depart_time, r.arrive_time)],
+                ['Back', r.return_flights ? legText(r.return_stops, r.return_layovers, r.return_depart_time, r.return_arrive_time) : '']];
+  const shown = rows.filter(([, v]) => v);
+  return shown.length ? el('div', { class: 'legs' }, ...shown.flatMap(([k, v]) => [el('b', {}, k), el('span', {}, v)])) : null;
+}
 const fmtDate = d => new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 // The API is the authority on which cabins an airline sells; this is the fallback if that call fails.
 let AIRLINES = [
@@ -966,6 +986,7 @@ function tripView(t){
       stat('Lowest seen', money(Math.min(...prices)), 'lo'), stat('Highest seen', money(Math.max(...prices)), 'hi')),
     el('div', { class: 'card chart' }, el('canvas', { id: 'chart', 'aria-label': `Price history for ${t.label}`, role: 'img' })),
     el('p', { class: 'sub', style: 'margin:-4px 0 10px 2px' }, `Last priced ${checked}`),
+    legsView(last) && el('div', { class: 'card', style: 'margin-bottom:12px' }, legsView(last)),
     historyTable(h),
     settings);
 }
@@ -976,7 +997,7 @@ function historyTable(h){
       el('td', {}, d.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
       el('td', {}, el('b', {}, money(r.price))),
       el('td', {}, r.notes || ''), el('td', {}, r.flights || '—'),
-      el('td', {}, (r.depart_time || '—') + ' → ' + (r.arrive_time || '—')));
+      el('td', {}, legText(r.stops, r.layovers, r.depart_time, r.arrive_time) || '—'));
   });
   return el('details', { class: 'hist' },
     el('summary', {}, `Price history · ${h.length} checks`),
