@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.10 (2026-12-08)
+
+- Fix: every United search after the first one in a browser session came back empty and was recorded as "no
+  flights", so a United trip added or edited while the worker was running usually failed its first check (a new
+  GRR-CZM 5-13 Feb trip did). United keeps its search state in the browser's shared storage, so the separate tab
+  each search already got wasn't enough. Each United search now runs in its own fresh browser context. Tested with
+  three United searches in a row: $780, $780, $605.
+- Note: on united.com the "United Economy" column's "From" price is the Basic Economy fare. A United Economy trip
+  tracks the regular Economy fare, which is higher ($811 vs $681 on UA6013/UA1919 for 5 Feb).
+
 ## 1.8.9 (2026-12-07)
 
 - Fix: United Economy trips never got a price. United's fare stream nests the standard Economy fare inside each

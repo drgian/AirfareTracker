@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.8.9"
+VERSION = "1.8.10"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -410,9 +410,10 @@ async def search_united(page, trip):
         return None, "cabin_unavailable", f"United doesn't sell {cabin_name}."
     pinned = flight_designators(trip.get("outbound_flights", ""))
     stream = {}
-    # United's results page holds on to search state, so a second search in the same tab comes back empty:
-    # give every search its own tab
-    tab = await page.context.new_page()
+    # United holds on to search state in the browser's shared storage, so a second search in the same
+    # session comes back empty even in a new tab: give every search its own fresh browser context
+    ctx = await page.context.browser.new_context()
+    tab = await ctx.new_page()
     async def on_response(resp):
         if "FetchSSE" in resp.url or "FetchFlights" in resp.url:
             try:
@@ -439,7 +440,7 @@ async def search_united(page, trip):
             return None, "error", f"United returned no fares (page: {await tab.title()})"
     finally:
         tab.remove_listener("response", on_response)
-        await tab.close()
+        await ctx.close()
     matched, candidates = False, []
     for chunk in re.findall(r"^data:\s*(.+)$", stream["body"], re.M):
         try:
