@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -370,6 +370,86 @@ def best_offer(candidates, fastest):
     """candidates: (minutes, price, extras). Fastest = shortest trip, ties to the cheaper fare; else cheapest."""
     return min(candidates, key=(lambda c: (c[0], c[1])) if fastest else (lambda c: (c[1], c[0])))
 
+AA_SELECT = {"BASIC_ECONOMY": "basic-economy", "COACH": "coach", "COACH_PLUS": "coach-plus", "BUSINESS": "business"}
+
+async def american_slices(page):
+    """The flight list American embeds in its results page, or None when the page has no fare data."""
+    m = re.search(r'<script id="ng-state" type="application/json">(.*?)</script>', await page.content(), re.S)
+    if not m:
+        return None
+    return (json.loads(m.group(1)).get("SearchData", {}).get("itineraryResult") or {}).get("slices") or []
+
+def american_offers(slices, product, pinned=()):
+    """(matched pinned flights?, candidates as (minutes, price, (row, slice, flight numbers)))."""
+    matched, candidates = False, []
+    for row, sl in enumerate(slices):
+        flights = [f"{seg['flight']['carrierCode']}{int(seg['flight']['flightNumber'])}"
+                   for seg in sl.get("segments", []) if seg.get("flight")]
+        if pinned and flights != pinned:
+            continue
+        matched = True
+        for pd in sl.get("pricingDetail", []):
+            # allPassengerDisplayTotal is the round-trip total with taxes; slicePricing is one leg only
+            amt = (pd.get("allPassengerDisplayTotal") or {}).get("amount")
+            if pd.get("productType") != product or not pd.get("productAvailable") or not amt:
+                continue
+            candidates.append((sl.get("durationInMinutes") or 0, float(amt), (row, sl, flights)))
+    return matched, candidates
+
+def american_leg(sl, flights):
+    segs = sl.get("segments", [])
+    return {"stops": str(sl.get("stops", "")), "depart_time": (sl.get("departureDateTime") or "")[11:16],
+            "arrive_time": (sl.get("arrivalDateTime") or "")[11:16], "flights": " / ".join(flights),
+            "layovers": layovers_between(((a.get("destination") or {}).get("code"), a.get("arrivalDateTime"),
+                                          b.get("departureDateTime")) for a, b in zip(segs, segs[1:]))}
+
+async def american_return(page, flights, product, destination):
+    """The flight home: pick the outbound fare on aa.com, then take the cheapest return in the same fare.
+    Returns None rather than failing the check when American won't say."""
+    try:
+        # The page lists flights in its own order, so find our flight's row by the flight numbers printed in it
+        rows = await page.evaluate("""() => {
+            const out = {};
+            for (const b of document.querySelectorAll("[id^='flight-'][id*='-product-group-']")) {
+                const row = b.id.split('-')[1];
+                let e = b;
+                while (e && !/[A-Z]{3} - [A-Z]{3} [A-Z0-9]{2} \\d+/.test(e.innerText)) e = e.parentElement;
+                if (e && !(row in out))
+                    out[row] = [...e.innerText.matchAll(/[A-Z]{3} - [A-Z]{3} ([A-Z0-9]{2}) (\\d+)/g)].map(m => m[1] + m[2]);
+            }
+            return out; }""")
+        row = next((r for r, f in rows.items() if f == flights), None)
+        if row is None:
+            return None
+        fare = page.locator(f"[id^='slice-{row}-'][id$='-{AA_SELECT[product]}']")
+        for group in await page.locator(f"[id^='flight-{row}-product-group-']").all():
+            await group.click()
+            await page.wait_for_timeout(1500)
+            if await fare.count():
+                break
+        if product == "BASIC_ECONOMY":
+            # Basic Economy won't select until its restrictions are accepted
+            accept = page.get_by_label("Accept all restrictions").locator("visible=true")
+            if await accept.count():
+                await accept.first.check()
+        await fare.first.click()
+        for _ in range(30):
+            await page.wait_for_timeout(2000)
+            if "choose-flights/2" in page.url:
+                break
+        await page.wait_for_load_state("domcontentloaded")
+        await page.wait_for_timeout(3000)
+        _, returns = american_offers(await american_slices(page) or [], product)
+        # Still on the outbound list means the click didn't take; never report an outbound flight as the return
+        returns = [c for c in returns if ((c[2][1].get("origin") or {}).get("code")) == destination]
+        if not returns:
+            return None
+        _, sl, back = min(returns, key=lambda c: (c[1], c[0]))[2]
+        return american_leg(sl, back)
+    except Exception as e:
+        print(f"  (American return flight unavailable: {str(e).splitlines()[0][:120]})")
+        return None
+
 async def search_american(page, trip):
     """American publishes the whole fare table inside its results page."""
     cabin = trip.get("cabin_class", "main")
@@ -394,39 +474,82 @@ async def search_american(page, trip):
         await page.wait_for_timeout(2000)
         if "choose-flights" in page.url and re.search(r"\$\s?\d", await page.inner_text("body")):
             break
-    html = await page.content()
-    m = re.search(r'<script id="ng-state" type="application/json">(.*?)</script>', html, re.S)
-    if not m:
+    slices = await american_slices(page)
+    if slices is None:
         return None, "error", f"American returned no fares (page: {await page.title()})"
-    result = json.loads(m.group(1)).get("SearchData", {}).get("itineraryResult") or {}
-    slices = result.get("slices") or []
     if not slices:
         return None, "no_flights", "American has no flights on this route for these dates."
-    matched, candidates = False, []
-    for sl in slices:
-        flights = [f"{seg['flight']['carrierCode']}{int(seg['flight']['flightNumber'])}"
-                   for seg in sl.get("segments", []) if seg.get("flight")]
-        if pinned and flights != pinned:
-            continue
-        matched = True
-        for pd in sl.get("pricingDetail", []):
-            # allPassengerDisplayTotal is the round-trip total with taxes; slicePricing is one leg only
-            amt = (pd.get("allPassengerDisplayTotal") or {}).get("amount")
-            if pd.get("productType") != product or not pd.get("productAvailable") or not amt:
-                continue
-            candidates.append((sl.get("durationInMinutes") or 0, float(amt), sl, flights))
+    matched, candidates = american_offers(slices, product, pinned)
     if pinned and not matched:
         return None, "flights_not_found", f"American didn't offer {' / '.join(pinned)} on these dates."
     if not candidates:
         where = "these flights" if pinned else "this route"
         return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
-    _, price, sl, flights = best_offer(candidates, not pinned and trip.get("preference") == "fastest")
-    return {"price": price, "airline": "American", "fare_class": cabin_name,
-            "stops": str(sl.get("stops", "")), "depart_time": (sl.get("departureDateTime") or "")[11:16],
-            "arrive_time": (sl.get("arrivalDateTime") or "")[11:16], "flights": " / ".join(flights),
-            "layovers": layovers_between(
-                ((a.get("destination") or {}).get("code"), a.get("arrivalDateTime"), b.get("departureDateTime"))
-                for a, b in zip(sl.get("segments", []), sl.get("segments", [])[1:]))}, "ok", None
+    _, price, (row, sl, flights) = best_offer(candidates, not pinned and trip.get("preference") == "fastest")
+    return {"price": price, "airline": "American", "fare_class": cabin_name, **american_leg(sl, flights),
+            "return": await american_return(page, flights, product, trip["destination"])}, "ok", None
+
+def united_offers(body, wanted, pinned=()):
+    """(cart id, matched pinned flights?, candidates) from one of United's fare streams.
+    Candidates are (minutes, price, (flight, legs, flight numbers, product))."""
+    cart, matched, candidates = None, False, []
+    for chunk in re.findall(r"^data:\s*(.+)$", body, re.M):
+        try:
+            data = json.loads(chunk) or {}
+        except Exception:
+            continue
+        if data.get("type") == "meta":
+            cart = data.get("cartId")
+        flight = data.get("flight")
+        if not flight:
+            continue
+        legs = [flight] + list(flight.get("connections") or [])
+        flights = [f"{leg.get('marketingCarrier', 'UA')}{int(leg.get('flightNumber'))}" for leg in legs
+                   if leg.get("flightNumber")]
+        if pinned and flights != pinned:
+            continue
+        matched = True
+        # Some fares come nested inside another: standard Economy sits under each Basic Economy product
+        products = [n for top in flight.get("products", []) for n in [top, *(top.get("nestedProducts") or [])]]
+        for prod in products:
+            if prod.get("productType") not in wanted:
+                continue
+            price = next((pr.get("amount") for pr in prod.get("prices", [])
+                          if pr.get("pricingType") == "Fare" and pr.get("amount")), None)
+            if price:
+                candidates.append((flight.get("travelMinutesTotal") or 0, float(price), (flight, legs, flights, prod)))
+    return cart, matched, candidates
+
+def united_leg(flight, legs, flights):
+    return {"stops": str(len(legs) - 1), "depart_time": (flight.get("departDateTime") or "")[11:16],
+            "arrive_time": (legs[-1].get("destinationDateTime") or "")[11:16], "flights": " / ".join(flights),
+            "layovers": " / ".join(f"{leg.get('origin')} {leg['connectTimeMinutes']}" for leg in legs[1:]
+                                   if leg.get("connectTimeMinutes") is not None)}
+
+async def united_return(tab, request, cart, flight, prod, wanted):
+    """The flight home: pick the outbound fare the way united.com does, then take the cheapest return.
+    Returns None rather than failing the check when United won't say."""
+    try:
+        first = json.loads(request.post_data or "{}")
+        headers = {k: v for k, v in (await request.all_headers()).items()
+                   if not k.startswith(":") and k.lower() not in ("content-length", "cookie", "host")}
+        body = {"CartId": cart, "BBXCellId": prod.get("productId"), "MoneyAndMilesOptionId": None,
+                "BBXSolutionSetId": None, "flightHash": flight.get("hash"), "RequeryForUpsell": False,
+                "SearchFilters": (first.get("Trips") or [{}])[0].get("SearchFiltersIn"),
+                "CalendarFilters": first.get("CalendarFilters"), "FareType": first.get("FareType"),
+                "BuildHashValue": "true"}
+        text = await tab.evaluate("""async ([h, b]) => {
+            const r = await fetch('/api/flight/SelectAndFetchSSENestedFlights',
+                                  { method: 'POST', headers: h, body: JSON.stringify(b), credentials: 'include' });
+            return r.ok ? await r.text() : ''; }""", [headers, body])
+        _, _, returns = united_offers(text, wanted)
+        if not returns:
+            return None
+        flight, legs, flights, _ = min(returns, key=lambda c: (c[1], c[0]))[2]
+        return united_leg(flight, legs, flights)
+    except Exception as e:
+        print(f"  (United return flight unavailable: {str(e).splitlines()[0][:120]})")
+        return None
 
 async def search_united(page, trip):
     """United's results page can be linked to directly; fares arrive as a stream of JSON chunks."""
@@ -445,6 +568,7 @@ async def search_united(page, trip):
         if "FetchSSE" in resp.url or "FetchFlights" in resp.url:
             try:
                 stream["body"] = await resp.text()
+                stream["request"] = resp.request
             except Exception:
                 pass
     tab.on("response", on_response)
@@ -457,6 +581,7 @@ async def search_united(page, trip):
             await tab.wait_for_timeout(2000)
             if stream.get("body") and re.search(r"\$\s?[\d,]{3,}", await tab.inner_text("body")):
                 break
+        tab.remove_listener("response", on_response)
         if not stream.get("body"):
             body = await tab.inner_text("body")
             # "Can't process" / "restart your search" is United pushing back on rapid searches, not an empty route
@@ -465,46 +590,20 @@ async def search_united(page, trip):
             if re.search(r"no flights", body, re.I):
                 return None, "no_flights", "United has no flights on this route for these dates."
             return None, "error", f"United returned no fares (page: {await tab.title()})"
+        cart, matched, candidates = united_offers(stream["body"], wanted, pinned)
+        if not matched and not candidates and not pinned:
+            return None, "no_flights", "United has no flights on this route for these dates."
+        if pinned and not matched:
+            return None, "flights_not_found", f"United didn't offer {' / '.join(pinned)} on these dates."
+        if not candidates:
+            where = "these flights" if pinned else "this route"
+            return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
+        _, price, (flight, legs, flights, prod) = best_offer(candidates, not pinned and trip.get("preference") == "fastest")
+        back = cart and await united_return(tab, stream["request"], cart, flight, prod, wanted)
+        return {"price": price, "airline": "United", "fare_class": cabin_name, **united_leg(flight, legs, flights),
+                "return": back or None}, "ok", None
     finally:
-        tab.remove_listener("response", on_response)
         await ctx.close()
-    matched, candidates = False, []
-    for chunk in re.findall(r"^data:\s*(.+)$", stream["body"], re.M):
-        try:
-            flight = (json.loads(chunk) or {}).get("flight")
-        except Exception:
-            continue
-        if not flight:
-            continue
-        legs = [flight] + list(flight.get("connections") or [])
-        flights = [f"{leg.get('marketingCarrier', 'UA')}{int(leg.get('flightNumber'))}" for leg in legs
-                   if leg.get("flightNumber")]
-        if pinned and flights != pinned:
-            continue
-        matched = True
-        # Some fares come nested inside another: standard Economy sits under each Basic Economy product
-        products = [n for top in flight.get("products", []) for n in [top, *(top.get("nestedProducts") or [])]]
-        for prod in products:
-            if prod.get("productType") not in wanted:
-                continue
-            price = next((pr.get("amount") for pr in prod.get("prices", [])
-                          if pr.get("pricingType") == "Fare" and pr.get("amount")), None)
-            if price:
-                candidates.append((flight.get("travelMinutesTotal") or 0, float(price), flight, legs, flights))
-    if not matched and not candidates and not pinned:
-        return None, "no_flights", "United has no flights on this route for these dates."
-    if pinned and not matched:
-        return None, "flights_not_found", f"United didn't offer {' / '.join(pinned)} on these dates."
-    if not candidates:
-        where = "these flights" if pinned else "this route"
-        return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
-    _, price, flight, legs, flights = best_offer(candidates, not pinned and trip.get("preference") == "fastest")
-    return {"price": price, "airline": "United", "fare_class": cabin_name,
-            "stops": str(len(legs) - 1), "depart_time": (flight.get("departDateTime") or "")[11:16],
-            "arrive_time": (legs[-1].get("destinationDateTime") or "")[11:16],
-            "flights": " / ".join(flights),
-            "layovers": " / ".join(f"{leg.get('origin')} {leg['connectTimeMinutes']}" for leg in legs[1:]
-                                   if leg.get("connectTimeMinutes") is not None)}, "ok", None
 
 async def search_southwest(page, trip):
     """Southwest prices each direction on its own, so a round trip is the two halves added together."""

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.9.1 (2026-12-08)
+
+- The flight home for United and American. After pricing the outbound, the tracker picks that fare the way the
+  airline's site does and records the cheapest return in the same fare (whose price is the round-trip total we
+  already track), so trip cards show a "Back" line with its stops, layovers and times. United's return list comes
+  from the same fare-stream call united.com makes (cart id + the chosen fare's product id + flight hash); American's
+  from clicking through to its second results page, finding our flight's row by the flight numbers printed in it
+  (the page's row order doesn't match its embedded data) and accepting Basic Economy's restrictions when needed.
+  If the return can't be read, the price is still saved and only the "Back" line is left out.
+- Delta's return is still to come.
+
 ## 1.9.0 (2026-12-08)
 
 - Stops and layovers. Each trip card, the trip page and the price history now show the flight being tracked as
