@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.0 (2026-12-08)
+
+- Stops and layovers. Each trip card, the trip page and the price history now show the flight being tracked as
+  "1 stop · IAH 3h 53m · 6:00 AM → 3:42 PM" (or "Nonstop · …"). The tracker records each connection's airport
+  and minutes for Delta, American, United and Southwest in a new `layovers` column. Southwest trips also show the
+  return flight it priced ("Back"), since Southwest lists both directions on its first page. The return for
+  Delta, American and United comes in a follow-up: those sites only show return flights after you pick an
+  outbound one. Older checks show stops and times without layovers.
+
 ## 1.8.10 (2026-12-08)
 
 - Fix: every United search after the first one in a browser session came back empty and was recorded as "no

@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-VERSION       = "1.8.0"
+VERSION       = "1.9.0"
 DATABASE_URL  = os.environ.get("DATABASE_URL", "dbname=flighttracker")
 APP_URL       = os.environ.get("APP_URL", "https://flightfare.io/")
 API_URL       = os.environ.get("API_URL", "https://api.flightfare.io")   # where Apple posts back to
@@ -871,7 +871,8 @@ def normalize_flights(raw: str) -> str:
 
 def trip_out(conn, t):
     history = conn.execute(
-        "SELECT scraped_at, price_usd AS price, stops, depart_time, arrive_time, notes, flights "
+        "SELECT scraped_at, price_usd AS price, stops, depart_time, arrive_time, notes, flights, layovers, "
+        "return_flights, return_stops, return_depart_time, return_arrive_time, return_layovers "
         "FROM price_history WHERE trip_id=%s AND price_usd IS NOT NULL ORDER BY scraped_at",
         (t["route_id"],)).fetchall()
     status = conn.execute("SELECT status, detail, checked_at FROM route_status WHERE route_id=%s",

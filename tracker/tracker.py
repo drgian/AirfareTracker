@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.8.10"
+VERSION = "1.9.0"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -61,6 +61,13 @@ CREATE INDEX IF NOT EXISTS price_history_trip_time ON price_history (trip_id, sc
 ALTER TABLE price_history ADD COLUMN IF NOT EXISTS synthetic BOOLEAN NOT NULL DEFAULT FALSE;
 -- on-demand checks (first price for a newly added trip) don't count toward the twice-daily limit
 ALTER TABLE price_history ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'scheduled';
+-- connections as 'IAH 233 / ATL 95' (airport, minutes there); return_* describe the flight home
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS layovers TEXT;
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_flights TEXT;
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_stops TEXT;
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_depart_time TEXT;
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_arrive_time TEXT;
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_layovers TEXT;
 CREATE TABLE IF NOT EXISTS route_status (
     route_id   TEXT PRIMARY KEY,
     status     TEXT NOT NULL,
@@ -321,6 +328,11 @@ def parse_offers(data, trip):
             "depart_time": t["scheduledDepartureLocalTs"][11:16],
             "arrive_time": t["scheduledArrivalLocalTs"][11:16],
             "flights":     " / ".join(flights),
+            # Delta works out each connection for us
+            "layovers":    " / ".join(
+                f'{lo["layoverAirportCode"]} {d.get("dayCnt", 0) * 1440 + d.get("hourCnt", 0) * 60 + d.get("minuteCnt", 0)}'
+                for seg in (t.get("flightSegment") or [])[:-1]
+                if (lo := seg.get("layover") or {}).get("layoverAirportCode") and (d := lo.get("layoverDuration") or {})),
         }
     if pinned and not matched:
         return None, "flights_not_found", f"Delta didn't offer {' / '.join(pinned)} on these dates."
@@ -341,6 +353,18 @@ UA_CABIN_NAMES = {"basic": "Basic Economy", "main": "United Economy", "economy_p
 WN_CABIN = {"basic": "WGA", "choice": "PLU", "choice_preferred": "ANY", "choice_extra": "BUS"}
 WN_CABIN_NAMES = {"basic": "Basic", "choice": "Choice", "choice_preferred": "Choice Preferred",
                   "choice_extra": "Choice Extra"}
+
+def layovers_between(segments):
+    """'IAH 233 / ATL 95': each connecting airport and the minutes spent there, from legs given as
+    (arrival airport, arrival ISO time, next departure ISO time); times must carry their UTC offset."""
+    out = []
+    for airport, arrive, depart in segments:
+        try:
+            minutes = int((datetime.fromisoformat(depart) - datetime.fromisoformat(arrive)).total_seconds() // 60)
+        except (TypeError, ValueError):
+            continue
+        out.append(f"{airport} {minutes}")
+    return " / ".join(out)
 
 def best_offer(candidates, fastest):
     """candidates: (minutes, price, extras). Fastest = shortest trip, ties to the cheaper fare; else cheapest."""
@@ -399,7 +423,10 @@ async def search_american(page, trip):
     _, price, sl, flights = best_offer(candidates, not pinned and trip.get("preference") == "fastest")
     return {"price": price, "airline": "American", "fare_class": cabin_name,
             "stops": str(sl.get("stops", "")), "depart_time": (sl.get("departureDateTime") or "")[11:16],
-            "arrive_time": (sl.get("arrivalDateTime") or "")[11:16], "flights": " / ".join(flights)}, "ok", None
+            "arrive_time": (sl.get("arrivalDateTime") or "")[11:16], "flights": " / ".join(flights),
+            "layovers": layovers_between(
+                ((a.get("destination") or {}).get("code"), a.get("arrivalDateTime"), b.get("departureDateTime"))
+                for a, b in zip(sl.get("segments", []), sl.get("segments", [])[1:]))}, "ok", None
 
 async def search_united(page, trip):
     """United's results page can be linked to directly; fares arrive as a stream of JSON chunks."""
@@ -475,7 +502,9 @@ async def search_united(page, trip):
     return {"price": price, "airline": "United", "fare_class": cabin_name,
             "stops": str(len(legs) - 1), "depart_time": (flight.get("departDateTime") or "")[11:16],
             "arrive_time": (legs[-1].get("destinationDateTime") or "")[11:16],
-            "flights": " / ".join(flights)}, "ok", None
+            "flights": " / ".join(flights),
+            "layovers": " / ".join(f"{leg.get('origin')} {leg['connectTimeMinutes']}" for leg in legs[1:]
+                                   if leg.get("connectTimeMinutes") is not None)}, "ok", None
 
 async def search_southwest(page, trip):
     """Southwest prices each direction on its own, so a round trip is the two halves added together."""
@@ -534,7 +563,7 @@ async def search_southwest(page, trip):
                 continue
             out.append((det.get("totalDuration") or 0, float(fare["value"]), flights,
                         det.get("departureTime", ""), det.get("arrivalTime", ""),
-                        max(len(det.get("segments", [])) - 1, 0)))
+                        max(len(det.get("segments", [])) - 1, 0), det))
         return out
 
     outbound = options(bounds[0], True)
@@ -547,12 +576,16 @@ async def search_southwest(page, trip):
         return None, "cabin_unavailable", f"{cabin_name} isn't available on this route for these dates."
 
     fastest = not pinned and trip.get("preference") == "fastest"
-    minutes, price, flights, dep, arr, stops = best_offer(
+    minutes, price, flights, dep, arr, stops, det = best_offer(
         [(o[0], o[1], o) for o in outbound], fastest)[2]
-    back_price = min(r[1] for r in ret)          # the return half is always the cheapest seat going back
-    return {"price": price + back_price, "airline": "Southwest", "fare_class": cabin_name,
+    back = min(ret, key=lambda r: (r[1], r[0]))  # the return half is always the cheapest seat going back
+    legs = lambda d: layovers_between((a.get("destinationAirportCode"), a.get("arrivalDateTime"), b.get("departureDateTime"))
+                                      for a, b in zip(d.get("segments", []), d.get("segments", [])[1:]))
+    return {"price": price + back[1], "airline": "Southwest", "fare_class": cabin_name,
             "stops": str(stops), "depart_time": dep, "arrive_time": arr,
-            "flights": " / ".join(flights)}, "ok", None
+            "flights": " / ".join(flights), "layovers": legs(det),
+            "return": {"flights": " / ".join(back[2]), "stops": str(back[5]), "depart_time": back[3],
+                       "arrive_time": back[4], "layovers": legs(back[6])}}, "ok", None
 
 class AirportNotServed(Exception):
     pass
@@ -1333,12 +1366,16 @@ def record_result(conn, cfg, trip, outcome, legacy, source="scheduled"):
         conn.execute("INSERT INTO price_history (trip_id, scraped_at, notes, source) VALUES (%s,%s,%s,%s)",
                      (trip["id"], now, f"check failed: {status}", source))
         return False
+    back = result.get("return") or {}
     conn.execute(
         "INSERT INTO price_history "
-        "(trip_id, scraped_at, price_usd, airline, stops, depart_time, arrive_time, notes, flights, source) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "(trip_id, scraped_at, price_usd, airline, stops, depart_time, arrive_time, notes, flights, source, layovers, "
+        "return_flights, return_stops, return_depart_time, return_arrive_time, return_layovers) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (trip["id"], now, result["price"], result["airline"], result["stops"], result["depart_time"],
-         result["arrive_time"], result["fare_class"], result["flights"], source))
+         result["arrive_time"], result["fare_class"], result["flights"], source, result.get("layovers"),
+         back.get("flights"), back.get("stops"), back.get("depart_time"), back.get("arrive_time"),
+         back.get("layovers")))
     fire_alerts(cfg, conn, alert_recipients(cfg, conn, trip, legacy), trip,
                 result["price"], prev["price_usd"] if prev else None)
     return True
