@@ -62,8 +62,9 @@ def main():
                      f"The Windows price checker hasn't been connected since "
                      f"{last_seen.astimezone(EASTERN):%-I:%M %p ET} ({int((now - last_seen).total_seconds() // 60)} minutes).\n\n"
                      "Until it reconnects, new trips won't get their first price and the 8 AM / 6 PM checks can't save prices.\n\n"
-                     "Things to check on the PC: is it on, awake, signed in, and online? Signing in usually brings it back "
-                     "within a few minutes. You'll get another email when it reconnects.")
+                     "Most likely Windows Update restarted the PC and it's sitting at the sign-in screen: the price checker "
+                     "only runs while someone is signed in. Sign in at the PC's keyboard and it reconnects within a minute or two.\n\n"
+                     "If it's already signed in, check that it's on, awake and online. You'll get another email when it reconnects.")
                 save("worker_alert", "open")
                 save("worker_down_since", last_seen.isoformat())
 
@@ -82,10 +83,16 @@ def main():
             if saved:
                 save(key, "ok")
             else:
+                if online:
+                    why = ("The PC is connected, so the check ran but found nothing: an airline may have blocked the search. "
+                           "The next scheduled check will try again.")
+                else:
+                    since = datetime.fromisoformat(state.get("worker_last_seen", now.isoformat()))
+                    why = (f"The PC hasn't been connected since {since.astimezone(EASTERN):%a %b %-d, %-I:%M %p ET}, so the check "
+                           "never ran. Most likely Windows Update restarted it and it's at the sign-in screen. Sign in at the "
+                           "PC's keyboard; checks resume on their own, and you can ask for a catch-up check then.")
                 send(f"FlightFare: the {slot:%-I %p} price check didn't save any prices",
-                     f"No prices were saved by the {slot:%-I:%M %p} scheduled check today ({slot:%A %b %-d}).\n\n"
-                     "The Windows PC may be offline or signed out, or Delta may have blocked the search. "
-                     "The next scheduled check will try again.")
+                     f"No prices were saved by the {slot:%-I:%M %p} scheduled check today ({slot:%A %b %-d}).\n\n" + why)
                 save(key, "alerted")
 
 if __name__ == "__main__":
