@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.10.1"
+VERSION = "1.10.2"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -476,10 +476,17 @@ async def american_returns(page, flights, product, destination):
             const out = {};
             for (const b of document.querySelectorAll("[id^='flight-'][id*='-product-group-']")) {
                 const row = b.id.split('-')[1];
+                if (row in out) continue;
+                // Climb until the box lists the legs ("GRR - CLT AA 1395") or we reach the edge of this row, never
+                // into a box holding another row's buttons. A nonstop row prints only its flight number ("AA 5615").
+                const other = `[id^='flight-']:not([id^='flight-${row}-'])`;
                 let e = b;
-                while (e && !/[A-Z]{3} - [A-Z]{3} [A-Z0-9]{2} \\d+/.test(e.innerText)) e = e.parentElement;
-                if (e && !(row in out))
-                    out[row] = [...e.innerText.matchAll(/[A-Z]{3} - [A-Z]{3} ([A-Z0-9]{2}) (\\d+)/g)].map(m => m[1] + m[2]);
+                while (e && !/[A-Z]{3} - [A-Z]{3} [A-Z0-9]{2} \\d+/.test(e.innerText || '') && !(e.parentElement && e.parentElement.querySelector(other)))
+                    e = e.parentElement;
+                if (!e) continue;
+                const legs = [...(e.innerText || '').matchAll(/[A-Z]{3} - [A-Z]{3} ([A-Z0-9]{2}) (\\d+)/g)].map(m => m[1] + m[2]);
+                const single = [...(e.innerText || '').matchAll(/\\b([A-Z0-9]{2}) (\\d{1,4})\\b/g)].map(m => m[1] + m[2]);
+                out[row] = legs.length ? legs : single.slice(0, 1);
             }
             return out; }""")
         row = next((r for r, f in rows.items() if f == flights), None)
@@ -511,6 +518,21 @@ async def american_returns(page, flights, product, destination):
     except Exception as e:
         print(f"  (American return flights unavailable: {str(e).splitlines()[0][:120]})")
         return []
+
+async def american_back_to_outbounds(page, origin):
+    """Return from the flight-home list to the outbound list for another candidate. aa.com switches pages
+    without a full load, so don't wait for one: wait until the outbound list (flights leaving our origin) is back."""
+    try:
+        await page.go_back(wait_until="commit", timeout=15000)
+        for _ in range(15):
+            await page.wait_for_timeout(2000)
+            slices = await american_slices(page) if "choose-flights/2" not in page.url else None
+            if slices and ((slices[0].get("origin") or {}).get("code")) == origin:
+                await page.wait_for_timeout(random.uniform(2000, 5000))
+                return True
+    except Exception as e:
+        print(f"  (couldn't get back to American's outbound list: {str(e).splitlines()[0][:120]})")
+    return False
 
 async def search_american(page, trip):
     """American publishes the whole fare table inside its results page."""
@@ -561,14 +583,8 @@ async def search_american(page, trip):
                            key=lambda o: (bool(pinned) or leg_level(o[1], intl), o[0]))[:AA_OUTBOUNDS]
         pairs = []
         for i, (price, out, minutes, flights) in enumerate(shortlist):
-            if i:
-                # Back to the outbound list for the next candidate
-                await page.go_back(wait_until="domcontentloaded")
-                for _ in range(15):
-                    await page.wait_for_timeout(2000)
-                    if "choose-flights/2" not in page.url and await american_slices(page):
-                        break
-                await page.wait_for_timeout(random.uniform(2000, 5000))
+            if i and not await american_back_to_outbounds(page, trip["origin"]):
+                break       # keep the round trips already priced rather than failing the whole search
             returns = await american_returns(page, flights, product, trip["destination"])
             # Not yet seen in a live check: if American ever lists return prices as the difference from the outbound
             # instead of the round-trip total, they'd look absurdly cheap. Don't post a price we can't trust.

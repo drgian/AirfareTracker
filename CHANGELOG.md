@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.2 (2026-12-12)
+
+- American: going back from the flight-home list to try a second outbound timed out (aa.com changes pages without a
+  full load), which failed both American trips in the morning check. It now waits only for the outbound list to
+  reappear, and if it can't get back it keeps the round trips already priced instead of failing the search.
+- American nonstop flights now get their return too: the row lookup also recognises a row that prints only its
+  flight number ("AA 5615"), and never climbs into a box holding another row's buttons.
+- Confirmed in a live dry run: American's return-list prices are round-trip totals (the cheapest equals the
+  outbound list's quote).
+
 ## 1.10.1 (2026-12-11)
 
 - When a trip's fare class is sold out, the tracker steps up one class at a time (e.g. Main Classic -> Main Extra ->
