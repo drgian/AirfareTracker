@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -265,6 +265,10 @@ CHROME_PATHS = [
 EASTERN  = ZoneInfo("America/New_York")
 CDP_PORT = 9333
 SEARCH_GAP = 12        # seconds between searches; airlines return nothing if you rush them
+
+def search_gap():
+    """A varied pause, so the searches don't tick like a metronome."""
+    return SEARCH_GAP + random.uniform(0, 20)
 CABIN_TO_BRAND = {"main_basic": "BMAIN", "main_classic": "CMAIN", "main_extra": "EMAIN",
                   "comfort": "CDCP", "comfort_classic": "CDCP", "first": "CFIRST"}
 BRAND_NAMES = {"BMAIN": "Main Basic", "CMAIN": "Main Classic", "EMAIN": "Main Extra",
@@ -896,6 +900,8 @@ async def scrape_trips(cfg, trips):
                 sys.exit("Could not attach to Chrome")
             ctx  = browser.contexts[0]
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            # A different order every run, so the airlines never see the same sequence at the same pace
+            trips = random.sample(trips, len(trips))
             for trip in trips:
                 airline = trip.get("airline", "DL")
                 print(f"\n── {trip.get('label', trip['id'])} ({AIRLINE_NAMES.get(airline, airline)}) ──")
@@ -907,10 +913,10 @@ async def scrape_trips(cfg, trips):
                         break
                     if attempt == 0:
                         print("  Retrying...")
-                        await asyncio.sleep(SEARCH_GAP)
+                        await asyncio.sleep(search_gap())
                 # Searches fired back to back come back empty (United throttles them), so pace them out
                 if trip is not trips[-1]:
-                    await asyncio.sleep(SEARCH_GAP)
+                    await asyncio.sleep(search_gap())
             # Shut Chrome down via DevTools; killing only its main process can leave
             # helpers holding the profile lock, which breaks the next run
             cdp = await browser.new_browser_cdp_session()
@@ -1112,7 +1118,7 @@ async def run_research(cfg, conn, page):
                 break
             if attempt == 0:
                 print("  Retrying...")
-                await asyncio.sleep(SEARCH_GAP)
+                await asyncio.sleep(search_gap())
         today = utcnow().date()
         conn.execute(
             "INSERT INTO research_prices (route_id, observed_on, departure_date, return_date, days_out, "
@@ -1127,7 +1133,7 @@ async def run_research(cfg, conn, page):
              result["arrive_time"] if result else None, result["stops"] if result else None, oil))
         conn.execute("UPDATE research_queue SET finished_at=%s WHERE id=%s", (utcnow(), item["id"]))
         done += 1
-        await asyncio.sleep(SEARCH_GAP)
+        await asyncio.sleep(search_gap())
     return done
 
 # ── HTML generation ───────────────────────────────────────────────────────────
@@ -1390,7 +1396,8 @@ def push_to_github(cfg, html_content):
     (REPO_DIR / "flight_tracker.html").write_text(html_content, encoding="utf-8")
 
     git  = [GIT, "-C", str(REPO_DIR)]
-    genv = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # Never wait on a sign-in prompt: on the PC it opens a window nobody sees and the run hangs for good
+    genv = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
     subprocess.run(git + ["config", "user.email", "tracker@local"], check=True)
     subprocess.run(git + ["config", "user.name", "Flight Tracker"],  check=True)
@@ -1521,7 +1528,11 @@ async def run(cfg):
 
     if any_scraped and GIT:
         print("\n── Updating dashboard ──")
-        push_to_github(cfg, generate_html(conn, trips))
+        # The prices are already saved; a failed upload (say, an expired GitHub token) mustn't stop the emails
+        try:
+            push_to_github(cfg, generate_html(conn, trips))
+        except subprocess.CalledProcessError as e:
+            print(f"  Dashboard push failed (git exit {e.returncode}); check the GitHub token in config.json.")
     sent = send_digests(cfg, conn)
     if sent:
         print(f"Sent {sent} price summary email(s)")

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.9.2 (2026-12-11)
+
+- Checks start at a random time in a 7-10 AM and a 4-7 PM window (a Task Scheduler random delay) instead of on the
+  dot, search the trips in a shuffled order, and wait a varied 12-32 seconds between searches, so the airlines
+  don't see the same pattern twice a day. The watchdog now waits for the end of each window before calling a check
+  missed.
+- A failed dashboard upload no longer stops the run: an expired GitHub token left Git waiting on a sign-in window
+  nobody could see, and killing it crashed the check before the summary emails. Git is now told never to prompt.
+- The watchdog's emails say what to do: when the PC is offline it most likely restarted for Windows Update and is
+  sitting at the sign-in screen.
+
 ## 1.9.1 (2026-12-08)
 
 - The flight home for United and American. After pricing the outbound, the tracker picks that fare the way the
