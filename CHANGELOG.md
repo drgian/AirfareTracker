@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.6 (2026-12-12)
+
+- Trip cards: a status that wraps onto two lines on phones ("No flights with reasonable layovers") is now centred
+  and evenly rounded, and no longer squeezes the trip name. When the latest check found a problem, the price shown
+  is labelled "Last price found <date>" so an old price isn't mistaken for a current one.
+
 ## 1.11.5 (2026-12-12)
 
 - Admin tab: your own priority dials (with "Back to 6 / 5 / 5"), and a "Reset priorities" action on every user

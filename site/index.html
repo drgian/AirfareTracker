@@ -167,6 +167,8 @@ body.dev{padding-top:22px}
 .ov-card{padding:16px;cursor:pointer;display:flex;flex-direction:column;gap:10px;transition:border-color .15s}
 .ov-card:hover{border-color:var(--navy)}
 .ov-card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+/* A long status ("No flights with reasonable layovers") wraps on phones: keep it centred and evenly rounded */
+.ov-card .top .pill{flex:0 1 auto;max-width:48%;text-align:center;border-radius:12px;padding:3px 10px;line-height:1.3}
 .ov-card h3{margin:0;font-size:1.05rem;color:var(--text)}
 .ov-card .route{color:var(--muted);font-size:.84rem;margin-top:2px}
 .ov-card .prices{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
@@ -544,7 +546,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.11.5';
+const VERSION = '1.11.6';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -1050,6 +1052,8 @@ function overview(list){
             el('span', { class: 'chg ' + chg[1] }, chg[0]),
             el('span', { class: 'low' }, `lowest ${money(Math.min(...h.map(r => r.price)))}`))
         : el('div', { class: 'route' }, t.check_pending ? `Getting the first price from ${airlineName(t)}…` : 'No price yet'),
+      // When the latest check found a problem, the price shown is an older one: say so
+      last && problemText(t) && el('div', { class: 'route' }, `Last price found ${when(last.scraped_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`),
       last && legsView(last, t.airline === 'ANY'),
       el('div', { class: 'acts' },
         el('button', { class: 'btn', onclick: e => { stop(e); openTrip(t); } }, 'Edit'), archive, del));
