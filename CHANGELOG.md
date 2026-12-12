@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.11.2 (2026-12-12)
+
+- Fixed: saving the dials failed with "Can't reach FlightFare". The save is a PUT, which the API's CORS settings
+  didn't allow, so the browser blocked it before it left (server-side tests don't go through CORS).
+- The dials pop up once per account (new or existing; `GET /me/prefs` reports `saved`) and afterwards live under
+  Your account. Closing the popup keeps the defaults and counts as seen. They're no longer on My trips.
+- Admins get an email when something breaks: any unhandled API error (with the traceback), and any request the
+  website couldn't complete, either unreachable or a 5xx (`POST /client-error`; not sent when the device is
+  offline). One email per kind of error every 15 minutes. Feedback emails now share the same sender.
+
 ## 1.11.1 (2026-12-12)
 
 - The options saved with each check are now the *contenders*: every option that no other beats or ties on price,

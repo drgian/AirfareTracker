@@ -8,6 +8,7 @@ import re
 import secrets
 import smtplib
 import time
+import traceback
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
 from email.mime.text import MIMEText
@@ -15,14 +16,14 @@ from email.utils import formataddr
 from urllib.parse import urlencode
 
 import jwt
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-VERSION       = "1.11.0"
+VERSION       = "1.11.2"
 DATABASE_URL  = os.environ.get("DATABASE_URL", "dbname=flighttracker")
 APP_URL       = os.environ.get("APP_URL", "https://flightfare.io/")
 API_URL       = os.environ.get("API_URL", "https://api.flightfare.io")   # where Apple posts back to
@@ -56,7 +57,7 @@ app = FastAPI(title="FlightFare API", docs_url=None, redoc_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["https://flightfare.io", "https://www.flightfare.io"],
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -464,6 +465,53 @@ def update_me(body: MeIn, user=Depends(current_user), conn=Depends(db)):
     conn.execute("UPDATE users SET home_airport=%s WHERE id=%s", (code or None, user["id"]))
     return {"home_airport": code or None}
 
+# ── Telling the admins ──
+def email_admins(conn, subject, body, reply_to=None):
+    """Best effort: a failed email never fails the request that triggered it."""
+    try:
+        admins = [r["email"] for r in conn.execute("SELECT email FROM users WHERE role = 'admin'")]
+    except Exception:
+        return
+    for admin in admins:
+        try:
+            m = MIMEText(body, "plain", "utf-8")
+            m["From"] = formataddr(("FlightFare", MAIL_FROM))
+            m["To"] = admin
+            m["Subject"] = subject
+            if reply_to:
+                m["Reply-To"] = reply_to
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as smtp:
+                smtp.starttls()
+                smtp.login(SMTP_USER, SMTP_PASSWORD)
+                smtp.sendmail(MAIL_FROM, [admin], m.as_string())
+        except Exception:
+            pass
+
+# One email per kind of error every 15 minutes; one process, so memory is enough
+ERROR_EMAIL_GAP = 900
+_error_last_sent = {}
+
+def report_error(subject, body, signature):
+    now = time.time()
+    if now - _error_last_sent.get(signature, 0) < ERROR_EMAIL_GAP:
+        return
+    _error_last_sent[signature] = now
+    try:
+        with psycopg.connect(DATABASE_URL, row_factory=dict_row, autocommit=True) as conn:
+            email_admins(conn, subject, body + f"\n\nAPI {VERSION}{' (dev)' if PRIVATE_TO else ''}. "
+                                             "Repeats of this error are muted for 15 minutes.")
+    except Exception:
+        pass
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    """Anything the code didn't anticipate: tell the admins, give the visitor a plain message."""
+    report_error(f"FlightFare error: {type(exc).__name__} on {request.method} {request.url.path}",
+                 f"{request.method} {request.url.path} failed at {utcnow():%Y-%m-%d %H:%M} UTC.\n\n"
+                 + "".join(traceback.format_exception(exc))[-6000:],
+                 f"server:{request.url.path}:{type(exc).__name__}")
+    return JSONResponse({"detail": "Something went wrong on our side. We've been notified."}, status_code=500)
+
 # ── Feedback ──────────────────────────────────────────────────────────────────
 class FeedbackIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
@@ -476,6 +524,31 @@ def optional_user(authorization: str = Header(default=""), conn=Depends(db)):
         return None
     return conn.execute("SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id "
                         "WHERE s.token_hash=%s AND s.expires_at > %s", (digest(token), utcnow())).fetchone()
+
+class ClientErrorIn(BaseModel):
+    kind: str = Field(max_length=40)          # unreachable / server_error
+    method: str = Field(default="", max_length=10)
+    path: str = Field(default="", max_length=200)
+    status: int | None = None
+    message: str = Field(default="", max_length=500)
+    page: str = Field(default="", max_length=200)
+    version: str = Field(default="", max_length=20)
+    agent: str = Field(default="", max_length=300)
+
+@app.post("/client-error")
+def client_error(body: ClientErrorIn, request: Request, user=Depends(optional_user)):
+    """The website couldn't complete a request (it couldn't reach us at all, or got a server error)."""
+    rate_limit("client-error:" + client_ip(request), 30)
+    who = user["email"] if user else "a signed-out visitor"
+    # Query strings can carry tokens; keep only the path
+    path = body.path.split("?")[0]
+    report_error(f"FlightFare site error: {body.kind} on {body.method} {path}",
+                 f"{who} hit an error on the website at {utcnow():%Y-%m-%d %H:%M} UTC.\n\n"
+                 f"What failed: {body.method} {path}\nKind: {body.kind}" + (f" (HTTP {body.status})" if body.status else "")
+                 + f"\nMessage shown: {body.message}\nPage: {body.page.split('?')[0]}\nSite version: {body.version}"
+                 f"\nBrowser: {body.agent}",
+                 f"client:{body.kind}:{body.method}:{path}")
+    return {"ok": True}
 
 @app.post("/feedback")
 def send_feedback(body: FeedbackIn, request: Request, user=Depends(optional_user), conn=Depends(db)):
@@ -490,22 +563,10 @@ def send_feedback(body: FeedbackIn, request: Request, user=Depends(optional_user
         raise HTTPException(400, "That email address doesn't look right. Leave it blank if you prefer.")
     conn.execute("INSERT INTO feedback (user_id, email, message, page) VALUES (%s,%s,%s,%s)",
                  (user["id"] if user else None, email or None, message, body.page[:40]))
-    admins = [r["email"] for r in conn.execute("SELECT email FROM users WHERE role = 'admin'")]
     who = email or "an anonymous visitor"
-    for admin in admins:
-        try:
-            m = MIMEText(f"New feedback from {who}:\n\n{message}\n\nSee all feedback in the Admin tab: {APP_URL}", "plain")
-            m["From"] = formataddr(("FlightFare", MAIL_FROM))
-            m["To"] = admin
-            m["Subject"] = f"FlightFare feedback from {who}"
-            if email:
-                m["Reply-To"] = email
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as smtp:
-                smtp.starttls()
-                smtp.login(SMTP_USER, SMTP_PASSWORD)
-                smtp.sendmail(MAIL_FROM, [admin], m.as_string())
-        except Exception:
-            pass   # the message is saved either way; the admin tab lists it
+    # The message is saved either way; the admin tab lists it
+    email_admins(conn, f"FlightFare feedback from {who}",
+                 f"New feedback from {who}:\n\n{message}\n\nSee all feedback in the Admin tab: {APP_URL}", reply_to=email)
     return {"ok": True}
 
 # ── Page views (anonymous daily counts; the static site has no analytics of its own) ──
@@ -881,6 +942,10 @@ def user_prefs(conn, user_id):
     row = conn.execute("SELECT prefs FROM users WHERE id=%s", (user_id,)).fetchone()
     return {**DEFAULT_PREFS, **((row or {}).get("prefs") or {})}
 
+def prefs_saved(conn, user_id):
+    row = conn.execute("SELECT prefs IS NOT NULL AS saved FROM users WHERE id=%s", (user_id,)).fetchone()
+    return bool(row and row["saved"])
+
 def best_option(options, prefs):
     cheapest = min(o["price"] for o in options) or 1
     fewest = min(o["stops"] for o in options)
@@ -910,7 +975,8 @@ class PrefsIn(BaseModel):
 
 @app.get("/me/prefs")
 def get_prefs(user=Depends(current_user), conn=Depends(db)):
-    return user_prefs(conn, user["id"])
+    # "saved" is false until the user has seen the dials once, which is when the site shows them unasked
+    return {**user_prefs(conn, user["id"]), "saved": prefs_saved(conn, user["id"])}
 
 @app.put("/me/prefs")
 def set_prefs(body: PrefsIn, user=Depends(current_user), conn=Depends(db)):
