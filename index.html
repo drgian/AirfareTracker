@@ -479,7 +479,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.10.0';
+const VERSION = '1.10.1';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -882,7 +882,9 @@ function legText(stops, layovers, dep, arr){
 }
 // Outbound and (when we have it) return for one priced check
 function legsView(r){
-  const rows = [['Out', legText(r.stops, r.layovers, r.depart_time, r.arrive_time)],
+  // The fare actually priced: the trip's own class, or the one above it when that was sold out
+  const rows = [['Fare', r.price != null ? r.notes : ''],
+                ['Out', legText(r.stops, r.layovers, r.depart_time, r.arrive_time)],
                 ['Back', r.return_flights ? legText(r.return_stops, r.return_layovers, r.return_depart_time, r.return_arrive_time) : '']];
   const shown = rows.filter(([, v]) => v);
   return shown.length ? el('div', { class: 'legs' }, ...shown.flatMap(([k, v]) => [el('b', {}, k), el('span', {}, v)])) : null;
