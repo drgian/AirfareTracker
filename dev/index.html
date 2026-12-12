@@ -211,6 +211,8 @@ table.subtable th{font-weight:600;color:var(--muted)}
 .alogo.ANY{background:linear-gradient(135deg,#003366,#c8102e);font-size:8px}
 /* Priorities: three amp-style dials, 1 to 11 */
 .prio{margin-bottom:16px;padding:18px 20px}
+.prio-dialog{padding:0;border:none;background:transparent;max-width:min(560px,calc(100vw - 32px))}
+.prio-dialog .prio{margin:0}
 .prio .head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
 .prio h3{margin:0}.prio .sub{color:var(--muted);font-size:.9rem;margin:4px 0 0}
 .knobs{display:flex;justify-content:space-around;gap:12px;flex-wrap:wrap;margin:14px 0 6px}
@@ -414,11 +416,15 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
   </form>
 </dialog>
 
+<dialog id="prio-dialog" class="prio-dialog"></dialog>
+
 <dialog id="settings-dialog">
   <form id="settings-form" style="padding:22px" novalidate>
     <h3>Your account</h3>
     <p class="sub" id="settings-email" style="margin:4px 0 14px"></p>
     <div class="field">Home airport<div class="combo" id="home-combo-settings" data-for="home_airport"></div></div>
+    <div class="field">Your priorities
+      <button class="btn" type="button" id="settings-prio" style="justify-self:start">Price / stops / trip length dials…</button></div>
     <div class="err" id="settings-err"></div>
     <div class="actions" style="justify-content:space-between">
       <button class="btn link" type="button" id="settings-password">Change password</button>
@@ -498,7 +504,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.11.0';
+const VERSION = '1.11.2';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -531,12 +537,27 @@ async function api(path, opts = {}){
   if (s) headers.Authorization = 'Bearer ' + s;
   let res;
   try { res = await fetch(API + path, { ...opts, headers }); }
-  catch { throw new Error("Can't reach FlightFare right now. Check your connection and try again."); }
+  catch {
+    const msg = "Can't reach FlightFare right now. Check your connection and try again.";
+    reportError('unreachable', opts.method || 'GET', path, null, msg);
+    throw new Error(msg);
+  }
   if (res.status === 401 && s) { store.set(KEY.session, null); show('signup'); throw new Error('Please sign in again.'); }
   if (res.status === 403 && DEV) { store.set(KEY.session, null); show('private'); throw new Error('This test site is private.'); }
   const body = await res.json().catch(() => ({}));
+  if (res.status >= 500) reportError('server_error', opts.method || 'GET', path, res.status, body.detail || '');
   if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Something went wrong. Please try again.');
   return body;
+}
+// Tell the admin when the site can't complete a request. Not when the device is simply offline, and never
+// through api() itself, so a failing report can't set off another.
+function reportError(kind, method, path, status, message){
+  if (navigator.onLine === false || path === '/client-error') return;
+  const s = store.get(KEY.session);
+  fetch(API + '/client-error', { method: 'POST', keepalive: true,
+    headers: { 'Content-Type': 'application/json', ...(s ? { Authorization: 'Bearer ' + s } : {}) },
+    body: JSON.stringify({ kind, method, path, status, message: String(message).slice(0, 500),
+      page: location.pathname + location.hash, version: VERSION, agent: navigator.userAgent.slice(0, 300) }) }).catch(() => {});
 }
 
 $('version').textContent = 'v' + VERSION + (DEV ? ' (dev)' : '');
@@ -750,7 +771,7 @@ async function loadApp(){
   const [me, list, prefs] = await Promise.all([api('/me'), api('/trips'), api('/me/prefs').catch(() => null),
                                               loadAirlineList().then(findLogos)]);
   ME = me;
-  if (prefs) { PRIO = { ...PRIO_DEFAULT, ...prefs }; prioDraft = null; }
+  if (prefs) { const { saved, ...dials } = prefs; PRIO = { ...PRIO_DEFAULT, ...dials }; prioSeen = saved; }
 
   $('acct-email').textContent = me.email;
   $('admin-open').hidden = me.role !== 'admin';
@@ -770,6 +791,7 @@ async function loadApp(){
     return;
   }
   show('app'); render();
+  if (prefs && !prioSeen) openPriorities(true);     // once per account; afterwards they live in Your account
 }
 function select(id){ selectedId = id; store.set(KEY.trip, id); render(); }
 function render(){
@@ -835,7 +857,7 @@ function watchCheck(id){
 // ── Priorities: price / stops / trip length dials, 1 to 11 (because 10 isn't enough) ──
 const PRIO_DEFAULT = { price: 6, stops: 5, length: 5 };
 const PRIO_LABELS = { price: ['Price', 'Cheaper fares'], stops: ['Stops', 'Fewer connections'], length: ['Trip length', 'Less time travelling'] };
-let PRIO = { ...PRIO_DEFAULT }, prioDraft = null;
+let PRIO = { ...PRIO_DEFAULT }, prioSeen = true;
 function knob(key, value, onChange){
   const NS = 'http://www.w3.org/2000/svg', C = 66, R = 44, SWEEP = 270, START = -135;
   const s = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
@@ -888,33 +910,45 @@ function knob(key, value, onChange){
   draw();
   return el('div', { class: 'knob', title: hint }, svg, el('b', {}, title), val);
 }
-function prioPanel(){
-  prioDraft = prioDraft || { ...PRIO };
-  const dirty = () => Object.keys(PRIO).some(k => prioDraft[k] !== PRIO[k]);
-  const save = el('button', { class: 'btn primary', disabled: true }, 'Save');
-  const reset = el('button', { class: 'btn link' }, 'Back to 6 / 5 / 5');
+// The dials with Save / reset. intro: first-time wording; onSaved runs after a save (or keeping the defaults)
+function prioPanel({ intro = false, onSaved = () => {} } = {}){
+  const draft = { ...PRIO };
+  const dirty = () => intro || Object.keys(PRIO).some(k => draft[k] !== PRIO[k]);
+  const save = el('button', { class: 'btn primary', type: 'button' }, intro ? 'Save my priorities' : 'Save');
+  const reset = el('button', { class: 'btn link', type: 'button' }, 'Back to 6 / 5 / 5');
   const note = el('span', { class: 'saved' });
-  const sync = () => { save.disabled = !dirty(); note.textContent = dirty() ? 'Unsaved changes' : ''; };
-  const onChange = (k, v) => { prioDraft[k] = v; sync(); };
-  const row = el('div', { class: 'knobs' }, ...Object.keys(PRIO_LABELS).map(k => knob(k, prioDraft[k], onChange)));
+  const sync = () => { save.disabled = !dirty(); note.textContent = !intro && dirty() ? 'Unsaved changes' : ''; };
+  const row = el('div', { class: 'knobs' });
+  const fill = () => row.replaceChildren(...Object.keys(PRIO_LABELS).map(k => knob(k, draft[k], (key, v) => { draft[key] = v; sync(); })));
   save.addEventListener('click', async () => {
     save.disabled = true; note.textContent = 'Saving…';
     try {
-      PRIO = await api('/me/prefs', { method: 'PUT', body: JSON.stringify(prioDraft) });
-      prioDraft = { ...PRIO };
+      const r = await api('/me/prefs', { method: 'PUT', body: JSON.stringify(draft) });
+      PRIO = { price: r.price, stops: r.stops, length: r.length }; prioSeen = true;
+      note.textContent = 'Saved';
       trips = await api('/trips');      // every trip is re-picked with the new dials
-      render();
+      render(); onSaved();
     } catch (err) { note.textContent = err.message; save.disabled = false; }
   });
-  reset.addEventListener('click', () => { prioDraft = { ...PRIO_DEFAULT }; render(); });
-  sync();
+  reset.addEventListener('click', () => { Object.assign(draft, PRIO_DEFAULT); fill(); sync(); });
+  fill(); sync();
   return el('div', { class: 'card prio' },
     el('div', { class: 'head' },
-      el('div', {}, el('h3', {}, 'Your priorities'),
-        el('p', { class: 'sub' }, 'Turn up what matters most. Every trip shows the flights that fit these best, among those with reasonable layovers.')),
-    ),
+      el('div', {}, el('h3', {}, intro ? 'What matters most to you?' : 'Your priorities'),
+        el('p', { class: 'sub' }, intro
+          ? 'Turn these up or down and we’ll pick the flights that fit you best on every trip. Price starts a little louder. You can change them any time under Your account.'
+          : 'Turn up what matters most. Every trip shows the flights that fit these best, among those with reasonable layovers.'))),
     row,
     el('div', { class: 'acts' }, note, reset, save));
+}
+function openPriorities(intro){
+  const dlg = $('prio-dialog');
+  dlg.replaceChildren(prioPanel({ intro, onSaved: () => dlg.close() }));
+  // Shown unasked only once: closing it without saving keeps the defaults and counts as seen
+  if (intro) dlg.addEventListener('close', () => {
+    if (!prioSeen) api('/me/prefs', { method: 'PUT', body: JSON.stringify(PRIO) }).then(() => { prioSeen = true; }).catch(() => {});
+  }, { once: true });
+  dlg.showModal();
 }
 function overview(list){
   const card = t => {
@@ -950,7 +984,6 @@ function overview(list){
         el('button', { class: 'btn', onclick: e => { stop(e); openTrip(t); } }, 'Edit'), archive, del));
   };
   return el('div', {},
-    prioPanel(),
     el('div', { class: 'trip-head' }, el('h2', {}, 'My trips'),
       el('span', { class: 'sub' }, 'Click a trip to see its price chart.')),
     el('div', { class: 'ov-grid' }, ...list.map(card)));
@@ -969,7 +1002,7 @@ function archivedList(list){
     })));
 }
 function emptyView(){
-  return el('div', {}, prioPanel(), el('div', { class: 'card empty' },
+  return el('div', {}, el('div', { class: 'card empty' },
     el('h2', {}, 'No trips yet'),
     el('p', {}, "Add a trip and you'll see its price in a minute or two."),
     el('button', { class: 'btn primary', onclick: () => openTrip() }, '+ Add your first trip')));
@@ -1218,6 +1251,7 @@ $('acct-email').addEventListener('click', async () => {
   $('settings-dialog').showModal();
 });
 $('settings-cancel').addEventListener('click', () => $('settings-dialog').close());
+$('settings-prio').addEventListener('click', () => { $('settings-dialog').close(); openPriorities(false); });
 $('settings-password').addEventListener('click', () => { $('settings-dialog').close(); askForPassword(); });
 $('settings-form').addEventListener('submit', async e => {
   e.preventDefault();
