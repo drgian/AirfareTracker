@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.3 (2026-12-12)
+
+- The priorities panel now looks like an amp: a dark brown faceplate with a chrome strip and screws, a lit pilot
+  light, black ridged knobs with chrome caps, cream screen-printed numbers and labels, and woven grille cloth
+  along the bottom. It's styled as an object, so it looks the same in light and dark mode.
+
 ## 1.11.2 (2026-12-12)
 
 - Fixed: saving the dials failed with "Can't reach FlightFare". The save is a PUT, which the API's CORS settings
