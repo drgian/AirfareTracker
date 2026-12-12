@@ -381,8 +381,8 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
       </label>
       <label class="field full" id="pref-field">Which flights should we track?
         <select name="preference">
-          <option value="cheapest" selected>Cheapest: lowest fare on your dates, any times and connections</option>
-          <option value="fastest">Fastest: shortest total travel time, cheapest among those</option>
+          <option value="cheapest" selected>Cheapest: lowest round-trip fare with reasonable connections (layovers of a few hours at most)</option>
+          <option value="fastest">Fastest: shortest total travel time, with the same limits on connections</option>
         </select>
       </label>
       <label class="field full">Name (optional)<input name="label" maxlength="40" placeholder="e.g. Rome in January"></label>
@@ -479,7 +479,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.9.1';
+const VERSION = '1.10.0';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -939,6 +939,7 @@ const PROBLEMS = {
   cabin_unavailable: () => 'That cabin isn’t available',
   no_flights: name => `No ${name} flights found`,
   airport_not_served: name => `${name} doesn’t fly there`,
+  no_reasonable_flights: () => 'No flights with reasonable layovers',
 };
 const airlineName = t => airlineInfo(t.airline || 'DL').name;
 const problemText = t => PROBLEMS[t.status]?.(airlineName(t));
@@ -1139,7 +1140,7 @@ const ago = iso => {
   return mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
 };
 const short = iso => iso ? when(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
-const STATUS_TEXT = { flights_not_found: 'flights not offered', cabin_unavailable: 'cabin unavailable', no_flights: 'no flights', airport_not_served: 'airport not served', error: 'temporary error' };
+const STATUS_TEXT = { flights_not_found: 'flights not offered', cabin_unavailable: 'cabin unavailable', no_flights: 'no flights', airport_not_served: 'airport not served', no_reasonable_flights: 'layovers too long', error: 'temporary error' };
 
 async function renderAdmin(){
   $('panel').replaceChildren(el('div', { class: 'card pending checking' }, 'Loading admin stats…'));
