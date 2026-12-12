@@ -544,7 +544,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.11.4';
+const VERSION = '1.11.5';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -1403,6 +1403,16 @@ async function renderAdmin(){
               alert(`Removed ${r.email} and ${r.trips_removed} trip(s).`); renderAdmin(); }
         catch (err) { alert(err.message); }
       } }, 'Remove');
+    const resetPrio = el('button', { class: 'btn link', title: 'Back to 6 / 5 / 5; the dials pop up for them again',
+      onclick: async () => {
+        if (!confirm(`Reset ${u.email}'s priorities to 6 / 5 / 5? The dials will pop up for them again next time they visit.`)) return;
+        try {
+          await api(`/admin/users/${u.id}/prefs/reset`, { method: 'POST' });
+          if (self) { PRIO = { ...PRIO_DEFAULT }; prioSeen = false; trips = await api('/trips'); openPriorities(true); }
+          else alert(`Reset. ${u.email} will see the dials next time they visit.`);
+          renderAdmin();
+        } catch (err) { alert(err.message); }
+      } }, 'Reset priorities');
     const row = el('tr', { class: u.disabled ? 'row-off' : '' },
       el('td', {}, el('button', { class: 'userlink', onclick: e => toggleUserTrips(e.target.closest('tr'), u) }, u.email),
         u.trips ? el('span', { class: 'caret' }, '▸') : null, ' ',
@@ -1413,7 +1423,7 @@ async function renderAdmin(){
       el('td', {}, short(u.created_at)), el('td', {}, ago(u.last_login_at)), el('td', {}, u.trips),
       el('td', {}, el('span', { class: 'pill ' + (u.confirmed ? 'ok' : 'bad') }, u.confirmed ? 'confirmed' : 'unconfirmed')),
       el('td', {}, btn),
-      el('td', { style: 'white-space:nowrap' }, toggle, ' ', remove));
+      el('td', { style: 'white-space:nowrap' }, resetPrio, ' ', toggle, ' ', remove));
     return row;
   });
   const checkRows = activity.checks.map(r => el('tr', {},
@@ -1433,6 +1443,8 @@ async function renderAdmin(){
       tile('Page views today', stats.views_today, `${Object.values(stats.views_14d).reduce((a, b) => a + b, 0)} in the last 14 days`)),
     el('div', { class: 'card settings' },
       el('span', {}, el('b', {}, 'System: '), `last scheduled check ${ago(stats.last_scheduled)} · last instant check ${ago(stats.last_on_demand)} · ${stats.queue} waiting in queue · trips with problems: ${problems}`)),
+    el('h3', { class: 'admin-h' }, 'Your priorities'),
+    prioPanel(),
     el('h3', { class: 'admin-h' }, `Feedback (${feedback.length})`),
     feedback.length
       ? el('div', { class: 'arch-list' }, ...feedback.slice(0, 20).map(f => el('div', { class: 'card fb-item' },
