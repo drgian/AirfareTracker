@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.9.2"
+VERSION = "1.10.0"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -284,6 +284,17 @@ def chrome_path(cfg):
 def flight_designators(text):
     return [f"{c}{int(n)}" for c, n in re.findall(r"([A-Z0-9]{2})\s*(\d{1,4})", (text or "").upper())]
 
+def delta_leg(t, flights):
+    return {"stops": str(t.get("stopCnt", "")),
+            "depart_time": t["scheduledDepartureLocalTs"][11:16],
+            "arrive_time": t["scheduledArrivalLocalTs"][11:16],
+            "flights": " / ".join(flights),
+            # Delta works out each connection for us
+            "layovers": " / ".join(
+                f'{lo["layoverAirportCode"]} {d.get("dayCnt", 0) * 1440 + d.get("hourCnt", 0) * 60 + d.get("minuteCnt", 0)}'
+                for seg in (t.get("flightSegment") or [])[:-1]
+                if (lo := seg.get("layover") or {}).get("layoverAirportCode") and (d := lo.get("layoverDuration") or {}))}
+
 def parse_offers(data, trip):
     """(result, status, detail): cheapest fare in the trip's cabin, on its pinned outbound flights if any."""
     brand  = CABIN_TO_BRAND.get(trip.get("cabin_class", "main_classic"), "CMAIN")
@@ -322,22 +333,12 @@ def parse_offers(data, trip):
             candidates.append((minutes, float(amt.group(1)), t, flights))
     best = None
     if candidates:
-        # Fastest = shortest total travel time, ties to the cheaper fare; otherwise cheapest fare
-        minutes, price, t, flights = min(candidates, key=(lambda c: (c[0], c[1])) if fastest else (lambda c: (c[1], c[0])))
-        best = {
-            "price":       price,
-            "airline":     "Delta",
-            "fare_class":  BRAND_NAMES.get(brand, brand),
-            "stops":       str(t.get("stopCnt", "")),
-            "depart_time": t["scheduledDepartureLocalTs"][11:16],
-            "arrive_time": t["scheduledArrivalLocalTs"][11:16],
-            "flights":     " / ".join(flights),
-            # Delta works out each connection for us
-            "layovers":    " / ".join(
-                f'{lo["layoverAirportCode"]} {d.get("dayCnt", 0) * 1440 + d.get("hourCnt", 0) * 60 + d.get("minuteCnt", 0)}'
-                for seg in (t.get("flightSegment") or [])[:-1]
-                if (lo := seg.get("layover") or {}).get("layoverAirportCode") and (d := lo.get("layoverDuration") or {})),
-        }
+        # Only the outbound is known here, so the reasonable-itinerary rules can only judge that half
+        picked = pick_round_trip([(price, delta_leg(t, flights), None, minutes)
+                                  for minutes, price, t, flights in candidates], trip, pinned=bool(pinned))
+        if not picked:
+            return None, *NO_REASONABLE
+        best = {"price": picked[0], "airline": "Delta", "fare_class": BRAND_NAMES.get(brand, brand), **picked[1]}
     if pinned and not matched:
         return None, "flights_not_found", f"Delta didn't offer {' / '.join(pinned)} on these dates."
     if not best:
@@ -351,6 +352,7 @@ AA_CABIN = {"basic": "BASIC_ECONOMY", "main": "COACH", "main_extra": "COACH_PLUS
 AA_CABIN_NAMES = {"basic": "Basic Economy", "main": "Main Cabin", "main_extra": "Main Cabin Extra", "business": "Business"}
 UA_CABIN = {"basic": {"ECO-BASIC"}, "main": {"ECONOMY"}, "economy_plus": {"ECONOMY-MERCH-EPLUS"},
             "business": {"MIN-BUSINESS-OR-FIRST", "BUSINESS", "FIRST", "PREMIUM-PLUS"}}
+UA_OUTBOUNDS = 3          # outbound flights whose returns we price; each is one more request to United
 UA_CABIN_NAMES = {"basic": "Basic Economy", "main": "United Economy", "economy_plus": "Economy Plus", "business": "Business"}
 
 # Southwest's own codes for the fares it now calls Basic / Choice / Choice Preferred / Choice Extra
@@ -370,10 +372,47 @@ def layovers_between(segments):
         out.append(f"{airport} {minutes}")
     return " / ".join(out)
 
-def best_offer(candidates, fastest):
-    """candidates: (minutes, price, extras). Fastest = shortest trip, ties to the cheaper fare; else cheapest."""
-    return min(candidates, key=(lambda c: (c[0], c[1])) if fastest else (lambda c: (c[1], c[0])))
+# ── Which itineraries are worth quoting ──
+# Nobody takes a 16-hour layover to save $40, so the price we post is for the cheapest *reasonable* round trip:
+#   level 1: at most 1 stop each way, every layover 3 hours or less
+#   level 2: at most 1 stop each way, layovers under 4 hours (domestic) or 6 hours (international)
+#   level 3: international only, 2 stops each way, layovers under 6 hours
+# The best level on offer wins, then the cheapest total within it; anything past level 3 is never quoted.
+DOMESTIC = {"US", "PR", "VI", "GU", "AS", "MP"}
+try:
+    AIRPORT_COUNTRIES = json.loads((BASE_DIR / "airport_countries.json").read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    AIRPORT_COUNTRIES = {}
+NO_REASONABLE = ("no_reasonable_flights",
+                 "Every itinerary has too many stops or too long a layover (see the rules in tracker.py).")
 
+def is_international(trip):
+    # An airport we don't know counts as international, which is the more forgiving limit
+    return any(AIRPORT_COUNTRIES.get(trip.get(k), "") not in DOMESTIC for k in ("origin", "destination"))
+
+def leg_level(leg, international):
+    """1-3 per the rules above, or None when this leg should never be quoted."""
+    stops = int(leg.get("stops") or 0)
+    waits = [int(m) for m in re.findall(r"\b(\d+)\b", leg.get("layovers") or "")]
+    if any(m >= (360 if international else 240) for m in waits):
+        return None
+    if stops <= 1:
+        return 1 if all(m <= 180 for m in waits) else 2
+    return 3 if stops == 2 and international else None
+
+def pick_round_trip(pairs, trip, pinned=False):
+    """pairs: (total price, outbound leg, return leg, minutes) -> the pair to quote, or None.
+    A pinned outbound is the traveller's own choice, so only the flight home is held to the rules."""
+    intl, fastest = is_international(trip), trip.get("preference") == "fastest" and not pinned
+    ranked = []
+    for price, out, back, minutes in pairs:
+        levels = [1 if pinned else leg_level(out, intl), leg_level(back, intl) if back else 1]
+        if None in levels:
+            continue
+        ranked.append(((max(levels), minutes, price) if fastest else (max(levels), price, minutes), (price, out, back, minutes)))
+    return min(ranked, key=lambda r: r[0])[1] if ranked else None
+
+AA_OUTBOUNDS = 2          # outbound flights whose returns we price; each is a click-through on aa.com
 AA_SELECT = {"BASIC_ECONOMY": "basic-economy", "COACH": "coach", "COACH_PLUS": "coach-plus", "BUSINESS": "business"}
 
 async def american_slices(page):
@@ -407,9 +446,9 @@ def american_leg(sl, flights):
             "layovers": layovers_between(((a.get("destination") or {}).get("code"), a.get("arrivalDateTime"),
                                           b.get("departureDateTime")) for a, b in zip(segs, segs[1:]))}
 
-async def american_return(page, flights, product, destination):
-    """The flight home: pick the outbound fare on aa.com, then take the cheapest return in the same fare.
-    Returns None rather than failing the check when American won't say."""
+async def american_returns(page, flights, product, destination):
+    """Every flight home in the same fare once this outbound is picked on aa.com, as (round-trip total,
+    return leg, minutes). Empty rather than failing the check when American won't say."""
     try:
         # The page lists flights in its own order, so find our flight's row by the flight numbers printed in it
         rows = await page.evaluate("""() => {
@@ -424,7 +463,7 @@ async def american_return(page, flights, product, destination):
             return out; }""")
         row = next((r for r, f in rows.items() if f == flights), None)
         if row is None:
-            return None
+            return []
         fare = page.locator(f"[id^='slice-{row}-'][id$='-{AA_SELECT[product]}']")
         for group in await page.locator(f"[id^='flight-{row}-product-group-']").all():
             await group.click()
@@ -446,13 +485,11 @@ async def american_return(page, flights, product, destination):
         _, returns = american_offers(await american_slices(page) or [], product)
         # Still on the outbound list means the click didn't take; never report an outbound flight as the return
         returns = [c for c in returns if ((c[2][1].get("origin") or {}).get("code")) == destination]
-        if not returns:
-            return None
-        _, sl, back = min(returns, key=lambda c: (c[1], c[0]))[2]
-        return american_leg(sl, back)
+        # Like the outbound list, each return is priced as the whole round trip
+        return [(price, american_leg(sl, back), minutes) for minutes, price, (_, sl, back) in returns]
     except Exception as e:
-        print(f"  (American return flight unavailable: {str(e).splitlines()[0][:120]})")
-        return None
+        print(f"  (American return flights unavailable: {str(e).splitlines()[0][:120]})")
+        return []
 
 async def search_american(page, trip):
     """American publishes the whole fare table inside its results page."""
@@ -489,9 +526,42 @@ async def search_american(page, trip):
     if not candidates:
         where = "these flights" if pinned else "this route"
         return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
-    _, price, (row, sl, flights) = best_offer(candidates, not pinned and trip.get("preference") == "fastest")
-    return {"price": price, "airline": "American", "fare_class": cabin_name, **american_leg(sl, flights),
-            "return": await american_return(page, flights, product, trip["destination"])}, "ok", None
+    # As with United: try the most promising outbounds with each of their returns, quote the best reasonable pair
+    outbounds = {}
+    for minutes, price, (row, sl, flights) in candidates:
+        key = tuple(flights)
+        if key not in outbounds or price < outbounds[key][0]:
+            outbounds[key] = (price, american_leg(sl, flights), minutes, flights)
+    first_pass = pick_round_trip([(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, pinned=bool(pinned))
+    if not first_pass:
+        return None, *NO_REASONABLE
+    intl = is_international(trip)
+    shortlist = sorted((o for o in outbounds.values() if pinned or leg_level(o[1], intl)),
+                       key=lambda o: (bool(pinned) or leg_level(o[1], intl), o[0]))[:AA_OUTBOUNDS]
+    pairs = []
+    for i, (price, out, minutes, flights) in enumerate(shortlist):
+        if i:
+            # Back to the outbound list for the next candidate
+            await page.go_back(wait_until="domcontentloaded")
+            for _ in range(15):
+                await page.wait_for_timeout(2000)
+                if "choose-flights/2" not in page.url and await american_slices(page):
+                    break
+            await page.wait_for_timeout(random.uniform(2000, 5000))
+        returns = await american_returns(page, flights, product, trip["destination"])
+        # Not yet seen in a live check: if American ever lists return prices as the difference from the outbound
+        # instead of the round-trip total, they'd look absurdly cheap. Don't post a price we can't trust.
+        if returns and min(r[0] for r in returns) < price * 0.6:
+            print(f"  (American's return prices look like differences, not totals; using the outbound's quote)")
+            returns = []
+        pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
+    best = pick_round_trip(pairs, trip, pinned=bool(pinned))
+    if not best:
+        if pairs:
+            return None, *NO_REASONABLE
+        best = first_pass     # American wouldn't show the flights home: fall back to the outbound's own quote
+    total, out, back, _ = best
+    return {"price": total, "airline": "American", "fare_class": cabin_name, **out, "return": back}, "ok", None
 
 def united_offers(body, wanted, pinned=()):
     """(cart id, matched pinned flights?, candidates) from one of United's fare streams.
@@ -530,9 +600,9 @@ def united_leg(flight, legs, flights):
             "layovers": " / ".join(f"{leg.get('origin')} {leg['connectTimeMinutes']}" for leg in legs[1:]
                                    if leg.get("connectTimeMinutes") is not None)}
 
-async def united_return(tab, request, cart, flight, prod, wanted):
-    """The flight home: pick the outbound fare the way united.com does, then take the cheapest return.
-    Returns None rather than failing the check when United won't say."""
+async def united_returns(tab, request, cart, flight, prod, wanted):
+    """Every flight home once this outbound fare is picked, the way united.com asks for them, as
+    (round-trip total, return leg, minutes). Empty rather than failing the check when United won't say."""
     try:
         first = json.loads(request.post_data or "{}")
         headers = {k: v for k, v in (await request.all_headers()).items()
@@ -546,14 +616,12 @@ async def united_return(tab, request, cart, flight, prod, wanted):
             const r = await fetch('/api/flight/SelectAndFetchSSENestedFlights',
                                   { method: 'POST', headers: h, body: JSON.stringify(b), credentials: 'include' });
             return r.ok ? await r.text() : ''; }""", [headers, body])
-        _, _, returns = united_offers(text, wanted)
-        if not returns:
-            return None
-        flight, legs, flights, _ = min(returns, key=lambda c: (c[1], c[0]))[2]
-        return united_leg(flight, legs, flights)
+        # Prices on the return list are the whole round trip with this outbound, not the return half
+        return [(price, united_leg(f, legs, flights), minutes)
+                for minutes, price, (f, legs, flights, _) in united_offers(text, wanted)[2]]
     except Exception as e:
-        print(f"  (United return flight unavailable: {str(e).splitlines()[0][:120]})")
-        return None
+        print(f"  (United return flights unavailable: {str(e).splitlines()[0][:120]})")
+        return []
 
 async def search_united(page, trip):
     """United's results page can be linked to directly; fares arrive as a stream of JSON chunks."""
@@ -602,10 +670,31 @@ async def search_united(page, trip):
         if not candidates:
             where = "these flights" if pinned else "this route"
             return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
-        _, price, (flight, legs, flights, prod) = best_offer(candidates, not pinned and trip.get("preference") == "fastest")
-        back = cart and await united_return(tab, stream["request"], cart, flight, prod, wanted)
-        return {"price": price, "airline": "United", "fare_class": cabin_name, **united_leg(flight, legs, flights),
-                "return": back or None}, "ok", None
+        # The outbound list prices each flight with its cheapest way home, which may be a 16-hour layover.
+        # Price the most promising outbounds with each of their returns and quote the best reasonable pair.
+        outbounds = {}
+        for minutes, price, (flight, legs, flights, prod) in candidates:
+            if flight.get("hash") not in outbounds or price < outbounds[flight.get("hash")][0]:
+                outbounds[flight.get("hash")] = (price, united_leg(flight, legs, flights), minutes, flight, prod)
+        first_pass = pick_round_trip([(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, pinned=bool(pinned))
+        if not first_pass:
+            return None, *NO_REASONABLE
+        intl = is_international(trip)
+        shortlist = sorted(outbounds.values(), key=lambda o: (bool(pinned) or leg_level(o[1], intl) or 9, o[0]))
+        shortlist = [o for o in shortlist if pinned or leg_level(o[1], intl)][:UA_OUTBOUNDS]
+        pairs = []
+        for price, out, minutes, flight, prod in shortlist if cart else []:
+            returns = await united_returns(tab, stream["request"], cart, flight, prod, wanted)
+            if not returns:
+                break       # United lists returns for the first outbound picked in a session, then comes back empty
+            pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
+        best = pick_round_trip(pairs, trip, pinned=bool(pinned))
+        if not best:
+            if pairs:
+                return None, *NO_REASONABLE
+            best = first_pass     # United wouldn't list the flights home: fall back to the outbound's own quote
+        total, out, back, _ = best
+        return {"price": total, "airline": "United", "fare_class": cabin_name, **out, "return": back}, "ok", None
     finally:
         await ctx.close()
 
@@ -678,17 +767,17 @@ async def search_southwest(page, trip):
     if not outbound or not ret:
         return None, "cabin_unavailable", f"{cabin_name} isn't available on this route for these dates."
 
-    fastest = not pinned and trip.get("preference") == "fastest"
-    minutes, price, flights, dep, arr, stops, det = best_offer(
-        [(o[0], o[1], o) for o in outbound], fastest)[2]
-    back = min(ret, key=lambda r: (r[1], r[0]))  # the return half is always the cheapest seat going back
     legs = lambda d: layovers_between((a.get("destinationAirportCode"), a.get("arrivalDateTime"), b.get("departureDateTime"))
                                       for a, b in zip(d.get("segments", []), d.get("segments", [])[1:]))
-    return {"price": price + back[1], "airline": "Southwest", "fare_class": cabin_name,
-            "stops": str(stops), "depart_time": dep, "arrive_time": arr,
-            "flights": " / ".join(flights), "layovers": legs(det),
-            "return": {"flights": " / ".join(back[2]), "stops": str(back[5]), "depart_time": back[3],
-                       "arrive_time": back[4], "layovers": legs(back[6])}}, "ok", None
+    leg = lambda o: {"flights": " / ".join(o[2]), "stops": str(o[5]), "depart_time": o[3], "arrive_time": o[4],
+                     "layovers": legs(o[6])}
+    # Every pairing is priced already (each half on its own), so weigh them all
+    best = pick_round_trip([(o[1] + r[1], leg(o), leg(r), o[0] + r[0]) for o in outbound for r in ret],
+                           trip, pinned=bool(pinned))
+    if not best:
+        return None, *NO_REASONABLE
+    price, out, back, _ = best
+    return {"price": price, "airline": "Southwest", "fare_class": cabin_name, **out, "return": back}, "ok", None
 
 class AirportNotServed(Exception):
     pass

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.10.0 (2026-12-11)
+
+- The posted price is now the cheapest *reasonable round trip*, not the outbound list's "from" price (which assumes
+  the cheapest way home, however bad). Rules, judged on both legs:
+  1. at most 1 stop each way and every layover 3 hours or less;
+  2. failing that, at most 1 stop each way and layovers under 4 hours (domestic) or 6 hours (international);
+  3. failing that, international trips only: 2 stops each way, layovers under 6 hours.
+  The best level on offer wins, then the cheapest total (or the shortest, for "Fastest" trips). Nothing past level 3
+  is ever quoted: the trip shows "No flights with reasonable layovers" instead. A trip is international when either
+  airport is outside the US and its territories (tracker/airport_countries.json, from the API's airport list).
+- Southwest weighs every outbound/return pairing (each half is priced on its own). United and American price the
+  most promising outbounds (up to 3 / 2) with each of their returns, whose list prices are round-trip totals.
+  United only answers for the first outbound picked in a session, so it stops at the first empty answer. Delta
+  still judges only the outbound until its return step is built. A pinned outbound is never second-guessed; only
+  its return is held to the rules.
+
 ## 1.9.2 (2026-12-11)
 
 - Checks start at a random time in a 7-10 AM and a 4-7 PM window (a Task Scheduler random delay) instead of on the
