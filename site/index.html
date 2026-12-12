@@ -211,20 +211,33 @@ table.subtable th{font-weight:600;color:var(--muted)}
 .alogo.ANY{background:linear-gradient(135deg,#003366,#c8102e);font-size:8px}
 /* Priorities: an amp control panel. Black faceplate, cream screen print, chrome-capped knobs, grille cloth below.
    It's an object, so it looks the same in light and dark mode. */
-.prio{--plate:#3b2a1d;--print:#f1e9d2;--print-dim:#cdbf9f;margin-bottom:16px;padding:0;overflow:hidden;
+.prio{--plate:#3b2a1d;--print:#e9dfc4;--print-dim:#c4b593;--flake:linear-gradient(#000,#000),url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.55' numOctaves='2' seed='7'/%3E%3CfeColorMatrix values='0 0 0 0 1  0 0 0 0 .95  0 0 0 0 .85  0 0 0 2.4 -1.75'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)'/%3E%3C/svg%3E");margin-bottom:16px;padding:0;overflow:hidden;
   border:1px solid #1a110a;border-radius:10px;color:var(--print);
   background:linear-gradient(180deg,#5a4130 0,#4a3526 3px,var(--plate) 18px,#2c1f15 100%);
-  box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 6px 18px rgba(0,0,0,.35)}
+  box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 0 0 1px rgba(150,110,70,.18) inset,0 6px 18px rgba(0,0,0,.35)}
+/* Wear: grain in the finish, scratches, a couple of rubbed-pale patches and corners worn back to lighter wood */
+.prio .plate{background:
+  radial-gradient(circle at 0 100%,rgba(160,120,80,.32),transparent 28px),
+  radial-gradient(circle at 100% 100%,rgba(160,120,80,.26),transparent 24px),
+  radial-gradient(ellipse 120px 50px at 18% 88%,rgba(190,150,105,.10),transparent 70%),
+  radial-gradient(ellipse 150px 60px at 80% 30%,rgba(190,150,105,.07),transparent 70%),
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='300' viewBox='0 0 640 300' preserveAspectRatio='none' fill='none' stroke-linecap='round'%3E%3Cg stroke='%23f3e6cc'%3E%3Cpath d='M40 60 L190 38' stroke-width='.7' opacity='.10'/%3E%3Cpath d='M120 250 L260 205' stroke-width='.6' opacity='.09'/%3E%3Cpath d='M330 40 L470 72' stroke-width='.5' opacity='.08'/%3E%3Cpath d='M500 230 Q560 210 610 180' stroke-width='.8' opacity='.10'/%3E%3Cpath d='M60 150 L95 141' stroke-width='1' opacity='.12'/%3E%3Cpath d='M410 260 L455 248' stroke-width='.9' opacity='.11'/%3E%3Cpath d='M560 60 L600 92' stroke-width='.6' opacity='.09'/%3E%3Cpath d='M250 120 L262 160' stroke-width='.5' opacity='.07'/%3E%3Cpath d='M15 230 L70 280' stroke-width='1.2' opacity='.08'/%3E%3Cpath d='M300 285 L380 270' stroke-width='.7' opacity='.08'/%3E%3C/g%3E%3Cg stroke='%23000'%3E%3Cpath d='M200 90 L232 84' stroke-width='1' opacity='.25'/%3E%3Cpath d='M520 140 L548 150' stroke-width='.8' opacity='.22'/%3E%3Cpath d='M90 205 L104 214' stroke-width='1.1' opacity='.25'/%3E%3C/g%3E%3C/svg%3E") 0 0/100% 100% no-repeat,
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .6 -.12'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+  repeating-linear-gradient(90deg,rgba(255,255,255,.014) 0 1px,transparent 1px 3px) !important}
 .prio .plate{position:relative;padding:16px 20px 12px;
   background:repeating-linear-gradient(90deg,rgba(255,255,255,.012) 0 1px,transparent 1px 3px)}
 /* the chrome strip along the top edge, and the screws holding the panel on */
 .prio .plate::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;
-  background:linear-gradient(90deg,#6b6b6b,#d9d9d9 30%,#8a8a8a 55%,#e6e6e6 80%,#777)}
+  background:repeating-linear-gradient(90deg,transparent 0 37px,rgba(40,30,20,.55) 37px 39px,transparent 39px 83px,rgba(40,30,20,.4) 83px 84px),
+             linear-gradient(90deg,#5e5a52,#b9b2a2 30%,#7d776b 55%,#c4bca9 80%,#69645a)}
 .prio .screw{position:absolute;top:10px;width:9px;height:9px;border-radius:50%;
-  background:radial-gradient(circle at 35% 30%,#eee,#888 55%,#444);box-shadow:0 1px 1px rgba(0,0,0,.6)}
-.prio .screw::after{content:"";position:absolute;left:1px;right:1px;top:4px;height:1px;background:#333;transform:rotate(35deg)}
+  background:radial-gradient(circle at 70% 70%,rgba(140,70,20,.55),transparent 55%),radial-gradient(circle at 35% 30%,#cfc8b8,#7a7368 55%,#3d3a34);
+  box-shadow:0 1px 1px rgba(0,0,0,.6)}
+.prio .screw::after{content:"";position:absolute;left:1px;right:1px;top:4px;height:1px;background:#2b2722;transform:rotate(35deg)}
+.prio .screw.r::after{transform:rotate(-70deg)}
 .prio .screw.l{left:9px}.prio .screw.r{right:9px}
 .prio .head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:0 10px}
+.prio h3,.knob b{-webkit-mask-image:var(--flake);mask-image:var(--flake);-webkit-mask-composite:xor;mask-composite:exclude}
 .prio h3{margin:0;color:var(--print);font-size:.95rem;letter-spacing:.22em;text-transform:uppercase;font-weight:700}
 .prio .sub{color:var(--print-dim);font-size:.82rem;margin:5px 0 0;max-width:44ch}
 .prio .pilot{display:flex;flex-direction:column;align-items:center;gap:4px;margin:6px 8px 0 0;font-size:.6rem;letter-spacing:.18em;color:var(--print-dim)}
@@ -248,9 +261,12 @@ table.subtable th{font-weight:600;color:var(--muted)}
 .prio .btn.primary:disabled{opacity:.45}
 /* woven speaker-grille cloth along the bottom */
 .prio .grille{height:34px;border-top:2px solid #1a110a;
-  background:repeating-linear-gradient(45deg,rgba(60,45,25,.55) 0 1px,transparent 1px 4px),
+  background:radial-gradient(ellipse 60px 14px at 22% 60%,rgba(70,50,25,.35),transparent 70%),radial-gradient(ellipse 40px 10px at 71% 35%,rgba(70,50,25,.28),transparent 70%),radial-gradient(ellipse 90px 20px at 88% 85%,rgba(40,28,12,.30),transparent 70%),
+             linear-gradient(180deg,rgba(0,0,0,.25),transparent 8px),
+             url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .6 -.12'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+             repeating-linear-gradient(45deg,rgba(60,45,25,.55) 0 1px,transparent 1px 4px),
              repeating-linear-gradient(-45deg,rgba(60,45,25,.55) 0 1px,transparent 1px 4px),
-             linear-gradient(180deg,#b9a57c,#a08a5f)}
+             linear-gradient(180deg,#ad9b77,#93815c)}
 @media (max-width:560px){.knobs{gap:2px;justify-content:space-between}.prio .plate{padding:14px 10px 10px}
   .knob{flex:1 1 0;min-width:0}.knob svg{width:100%;max-width:104px;height:auto}.knob b{font-size:.66rem;letter-spacing:.12em}
   .knob .val{font-size:.7rem}.prio .head{padding:0 8px}}
@@ -528,7 +544,7 @@ footer{color:var(--faint);font-size:.8rem;text-align:center;padding:40px 0 28px;
 
 <script>
 // flightfare.io/dev/ is the test copy: its own API and database, and its own sign-in
-const VERSION = '1.11.3';
+const VERSION = '1.11.4';
 const DEV = location.pathname.startsWith('/dev');
 const API = DEV ? 'https://api.flightfare.io/dev' : 'https://api.flightfare.io';
 const KEY = DEV ? { session: 'ff-dev-session', trip: 'ff-dev-trip' } : { session: 'ff-session', trip: 'ff-trip' };
@@ -893,18 +909,30 @@ function knob(key, value, onChange){
   // A black knob with a ridged skirt and a chrome cap, numbers screen-printed around it
   const defs = s('defs', {});
   const chrome = s('radialGradient', { id: `chrome-${key}`, cx: '38%', cy: '32%', r: '75%' });
-  [['0%', '#ffffff'], ['35%', '#d6d6d6'], ['70%', '#8d8d8d'], ['100%', '#4a4a4a']].forEach(([o, c]) =>
+  // Chrome that's lost its shine: warmer, duller, with some tarnish
+  [['0%', '#f3eee2'], ['30%', '#cfc8b6'], ['68%', '#857e70'], ['100%', '#3f3a33']].forEach(([o, c]) =>
     chrome.append(s('stop', { offset: o, 'stop-color': c })));
   const skirt = s('radialGradient', { id: `skirt-${key}`, cx: '45%', cy: '40%', r: '65%' });
   [['0%', '#3a3a3a'], ['100%', '#050505']].forEach(([o, c]) => skirt.append(s('stop', { offset: o, 'stop-color': c })));
-  defs.append(chrome, skirt);
+  // Years of use: the printed numbers flake, the caps pick up grime
+  const worn = s('filter', { id: `worn-${key}`, x: '-10%', y: '-10%', width: '120%', height: '120%' });
+  worn.append(s('feTurbulence', { type: 'fractalNoise', baseFrequency: '1.4', numOctaves: '2', seed: String(key.length * 7), result: 'n' }),
+              s('feColorMatrix', { in: 'n', type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -3 2.3', result: 'm' }),
+              s('feComposite', { in: 'SourceGraphic', in2: 'm', operator: 'in' }));
+  const grime = s('filter', { id: `grime-${key}` });
+  grime.append(s('feTurbulence', { type: 'fractalNoise', baseFrequency: '.9', numOctaves: '3', seed: String(key.length * 3), result: 'n' }),
+               s('feColorMatrix', { in: 'n', type: 'matrix', values: '0 0 0 0 .25  0 0 0 0 .2  0 0 0 0 .12  0 0 0 1.1 -.45', result: 'g' }),
+               s('feComposite', { in: 'g', in2: 'SourceGraphic', operator: 'in' }));
+  defs.append(chrome, skirt, worn, grime);
   svg.append(defs, s('circle', { cx: C, cy: C + 3, r: R + 2, fill: 'rgba(0,0,0,.45)' }));   // shadow on the panel
+  const print = s('g', { filter: `url(#worn-${key})` });
+  svg.append(print);
   for (let v = 1; v <= 11; v++) {
     const [x, y] = pt(ang(v), R + 16);
     const t = s('text', { x, y: y + 3.5, 'text-anchor': 'middle', class: 'tick' + (v === 11 ? ' eleven' : '') });
     t.textContent = v;
     t.addEventListener('click', e => { e.stopPropagation(); set(v); });
-    svg.append(t);
+    print.append(t);
   }
   const g = s('g', {});
   g.append(
@@ -913,8 +941,15 @@ function knob(key, value, onChange){
     s('circle', { cx: C, cy: C, r: R - 3, fill: 'none', stroke: '#2b2b2b', 'stroke-width': 6, 'stroke-dasharray': '1.6 2.4' }),
     s('circle', { cx: C, cy: C, r: R - 13, fill: '#0b0b0b' }),
     s('circle', { cx: C, cy: C, r: R - 16, fill: `url(#chrome-${key})`, stroke: '#2a2a2a', 'stroke-width': 1 }),
+    // grime settled on the cap, and a few scratches from rings and picks
+    s('circle', { cx: C, cy: C, r: R - 16, fill: '#000', filter: `url(#grime-${key})`, opacity: '.9' }),
+    s('path', { d: `M${C - 14} ${C + 6} L${C + 9} ${C - 2} M${C - 6} ${C + 15} L${C + 13} ${C + 9} M${C + 2} ${C - 16} L${C + 12} ${C - 8}`,
+                stroke: 'rgba(255,255,255,.35)', 'stroke-width': .6, fill: 'none' }),
+    // the grip worn shiny along the top, where fingers turn it
+    s('path', { d: `M${pt(-50, R - 3).join(' ')} A${R - 3} ${R - 3} 0 0 1 ${pt(50, R - 3).join(' ')}`,
+                stroke: 'rgba(210,200,180,.16)', 'stroke-width': 6, fill: 'none' }),
     // pointer: a white line on the skirt and a dark mark on the cap
-    s('line', { x1: C, y1: C - R + 1, x2: C, y2: C - R + 11, stroke: '#f1e9d2', 'stroke-width': 3, 'stroke-linecap': 'round' }),
+    s('line', { x1: C, y1: C - R + 1, x2: C, y2: C - R + 11, stroke: '#e3d8bb', 'stroke-width': 3, 'stroke-linecap': 'round', opacity: '.85' }),
     s('line', { x1: C, y1: C - R + 18, x2: C, y2: C - 6, stroke: '#3a3a3a', 'stroke-width': 2.5, 'stroke-linecap': 'round' }));
   svg.append(g);
   const val = el('span', { class: 'val' });

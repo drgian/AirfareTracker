@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.11.4 (2026-12-12)
+
+- The amp looks used: grain and fine scratches in the faceplate, rubbed-pale patches and worn corners, flaking
+  screen print (SVG turbulence filters and masks), tarnished and grimy chrome caps with scratches, grips worn
+  shiny on top, a pitted chrome strip, rusty screws at odd angles, and faded, stained grille cloth. All drawn in
+  CSS and inline SVG; no image files.
+
 ## 1.11.3 (2026-12-12)
 
 - The priorities panel now looks like an amp: a dark brown faceplate with a chrome strip and screws, a lit pilot
