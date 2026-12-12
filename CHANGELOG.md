@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.10.1 (2026-12-11)
+
+- When a trip's fare class is sold out, the tracker steps up one class at a time (e.g. Main Classic -> Main Extra ->
+  Comfort+ -> First) instead of reporting "That cabin isn't available", and names the fare it priced, e.g.
+  "Comfort Classic (Main Classic unavailable)". It reuses the fare data already downloaded, so no extra searches.
+  New trips already default to the class just above basic on every airline.
+- Trip cards show the fare actually priced on a "Fare" line above Out / Back.
+
 ## 1.10.0 (2026-12-11)
 
 - The posted price is now the cheapest *reasonable round trip*, not the outbound list's "from" price (which assumes

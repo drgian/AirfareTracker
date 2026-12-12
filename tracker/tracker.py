@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -304,7 +304,6 @@ def parse_offers(data, trip):
         return None, "no_flights", "Delta has no flights on this route for these dates."
     if not any(o.get("trips") for o in sets):
         return None, "no_flights", "Delta doesn't sell these exact dates; it only offered alternatives."
-    fastest = not pinned and trip.get("preference") == "fastest"
     matched, candidates = False, []
     for offer_set in sets:
         # When Delta has nothing for the exact dates it answers with alternative-date offers,
@@ -359,6 +358,28 @@ UA_CABIN_NAMES = {"basic": "Basic Economy", "main": "United Economy", "economy_p
 WN_CABIN = {"basic": "WGA", "choice": "PLU", "choice_preferred": "ANY", "choice_extra": "BUS"}
 WN_CABIN_NAMES = {"basic": "Basic", "choice": "Choice", "choice_preferred": "Choice Preferred",
                   "choice_extra": "Choice Extra"}
+
+# Each airline's fare classes, cheapest first. We price the trip's own class (by default the one just above
+# basic); when that's sold out we step up one class at a time and say so in the fare name.
+CABIN_LADDERS = {"DL": ["main_basic", "main_classic", "main_extra", "comfort", "first"],
+                 "AA": ["basic", "main", "main_extra", "business"],
+                 "UA": ["basic", "main", "economy_plus", "business"],
+                 "WN": ["basic", "choice", "choice_preferred", "choice_extra"]}
+
+async def climb_cabins(trip, airline, default, name, price_in):
+    """price_in(cabin) -> (result, status, detail); name(cabin) -> the airline's name for it."""
+    asked = trip.get("cabin_class") or default
+    ladder = CABIN_LADDERS[airline]
+    rung = "comfort" if asked == "comfort_classic" else asked
+    first = None
+    for cabin in ([asked] + ladder[ladder.index(rung) + 1:]) if rung in ladder else [asked]:
+        result = await price_in(cabin)
+        if result[1] != "cabin_unavailable":
+            if result[0] and cabin != asked:
+                result[0]["fare_class"] = f"{name(cabin)} ({name(asked)} unavailable)"
+            return result
+        first = first or result
+    return first     # nothing at or above the trip's class: report its own class as unavailable
 
 def layovers_between(segments):
     """'IAH 233 / ATL 95': each connecting airport and the minutes spent there, from legs given as
@@ -493,11 +514,6 @@ async def american_returns(page, flights, product, destination):
 
 async def search_american(page, trip):
     """American publishes the whole fare table inside its results page."""
-    cabin = trip.get("cabin_class", "main")
-    product = AA_CABIN.get(cabin)
-    cabin_name = AA_CABIN_NAMES.get(cabin, cabin)
-    if not product:
-        return None, "cabin_unavailable", f"American doesn't sell {cabin_name}."
     pinned = flight_designators(trip.get("outbound_flights", ""))
     us = lambda d: f"{d[5:7]}/{d[8:10]}/{d[0:4]}"
     await page.goto("https://www.aa.com/", timeout=90000, wait_until="domcontentloaded")
@@ -520,48 +536,54 @@ async def search_american(page, trip):
         return None, "error", f"American returned no fares (page: {await page.title()})"
     if not slices:
         return None, "no_flights", "American has no flights on this route for these dates."
-    matched, candidates = american_offers(slices, product, pinned)
-    if pinned and not matched:
-        return None, "flights_not_found", f"American didn't offer {' / '.join(pinned)} on these dates."
-    if not candidates:
-        where = "these flights" if pinned else "this route"
-        return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
-    # As with United: try the most promising outbounds with each of their returns, quote the best reasonable pair
-    outbounds = {}
-    for minutes, price, (row, sl, flights) in candidates:
-        key = tuple(flights)
-        if key not in outbounds or price < outbounds[key][0]:
-            outbounds[key] = (price, american_leg(sl, flights), minutes, flights)
-    first_pass = pick_round_trip([(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, pinned=bool(pinned))
-    if not first_pass:
-        return None, *NO_REASONABLE
-    intl = is_international(trip)
-    shortlist = sorted((o for o in outbounds.values() if pinned or leg_level(o[1], intl)),
-                       key=lambda o: (bool(pinned) or leg_level(o[1], intl), o[0]))[:AA_OUTBOUNDS]
-    pairs = []
-    for i, (price, out, minutes, flights) in enumerate(shortlist):
-        if i:
-            # Back to the outbound list for the next candidate
-            await page.go_back(wait_until="domcontentloaded")
-            for _ in range(15):
-                await page.wait_for_timeout(2000)
-                if "choose-flights/2" not in page.url and await american_slices(page):
-                    break
-            await page.wait_for_timeout(random.uniform(2000, 5000))
-        returns = await american_returns(page, flights, product, trip["destination"])
-        # Not yet seen in a live check: if American ever lists return prices as the difference from the outbound
-        # instead of the round-trip total, they'd look absurdly cheap. Don't post a price we can't trust.
-        if returns and min(r[0] for r in returns) < price * 0.6:
-            print(f"  (American's return prices look like differences, not totals; using the outbound's quote)")
-            returns = []
-        pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
-    best = pick_round_trip(pairs, trip, pinned=bool(pinned))
-    if not best:
-        if pairs:
+    async def price_in(cabin):
+        product = AA_CABIN.get(cabin)
+        cabin_name = AA_CABIN_NAMES.get(cabin, cabin)
+        if not product:
+            return None, "cabin_unavailable", f"American doesn't sell {cabin_name}."
+        matched, candidates = american_offers(slices, product, pinned)
+        if pinned and not matched:
+            return None, "flights_not_found", f"American didn't offer {' / '.join(pinned)} on these dates."
+        if not candidates:
+            where = "these flights" if pinned else "this route"
+            return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
+        # As with United: try the most promising outbounds with each of their returns, quote the best reasonable pair
+        outbounds = {}
+        for minutes, price, (row, sl, flights) in candidates:
+            key = tuple(flights)
+            if key not in outbounds or price < outbounds[key][0]:
+                outbounds[key] = (price, american_leg(sl, flights), minutes, flights)
+        first_pass = pick_round_trip([(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, pinned=bool(pinned))
+        if not first_pass:
             return None, *NO_REASONABLE
-        best = first_pass     # American wouldn't show the flights home: fall back to the outbound's own quote
-    total, out, back, _ = best
-    return {"price": total, "airline": "American", "fare_class": cabin_name, **out, "return": back}, "ok", None
+        intl = is_international(trip)
+        shortlist = sorted((o for o in outbounds.values() if pinned or leg_level(o[1], intl)),
+                           key=lambda o: (bool(pinned) or leg_level(o[1], intl), o[0]))[:AA_OUTBOUNDS]
+        pairs = []
+        for i, (price, out, minutes, flights) in enumerate(shortlist):
+            if i:
+                # Back to the outbound list for the next candidate
+                await page.go_back(wait_until="domcontentloaded")
+                for _ in range(15):
+                    await page.wait_for_timeout(2000)
+                    if "choose-flights/2" not in page.url and await american_slices(page):
+                        break
+                await page.wait_for_timeout(random.uniform(2000, 5000))
+            returns = await american_returns(page, flights, product, trip["destination"])
+            # Not yet seen in a live check: if American ever lists return prices as the difference from the outbound
+            # instead of the round-trip total, they'd look absurdly cheap. Don't post a price we can't trust.
+            if returns and min(r[0] for r in returns) < price * 0.6:
+                print("  (American's return prices look like differences, not totals; using the outbound's quote)")
+                returns = []
+            pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
+        best = pick_round_trip(pairs, trip, pinned=bool(pinned))
+        if not best:
+            if pairs:
+                return None, *NO_REASONABLE
+            best = first_pass     # American wouldn't show the flights home: fall back to the outbound's own quote
+        total, out, back, _ = best
+        return {"price": total, "airline": "American", "fare_class": cabin_name, **out, "return": back}, "ok", None
+    return await climb_cabins(trip, "AA", "main", lambda c: AA_CABIN_NAMES.get(c, c), price_in)
 
 def united_offers(body, wanted, pinned=()):
     """(cart id, matched pinned flights?, candidates) from one of United's fare streams.
@@ -625,11 +647,6 @@ async def united_returns(tab, request, cart, flight, prod, wanted):
 
 async def search_united(page, trip):
     """United's results page can be linked to directly; fares arrive as a stream of JSON chunks."""
-    cabin = trip.get("cabin_class", "main")
-    wanted = UA_CABIN.get(cabin)
-    cabin_name = UA_CABIN_NAMES.get(cabin, cabin)
-    if not wanted:
-        return None, "cabin_unavailable", f"United doesn't sell {cabin_name}."
     pinned = flight_designators(trip.get("outbound_flights", ""))
     stream = {}
     # United holds on to search state in the browser's shared storage, so a second search in the same
@@ -662,49 +679,50 @@ async def search_united(page, trip):
             if re.search(r"no flights", body, re.I):
                 return None, "no_flights", "United has no flights on this route for these dates."
             return None, "error", f"United returned no fares (page: {await tab.title()})"
-        cart, matched, candidates = united_offers(stream["body"], wanted, pinned)
-        if not matched and not candidates and not pinned:
-            return None, "no_flights", "United has no flights on this route for these dates."
-        if pinned and not matched:
-            return None, "flights_not_found", f"United didn't offer {' / '.join(pinned)} on these dates."
-        if not candidates:
-            where = "these flights" if pinned else "this route"
-            return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
-        # The outbound list prices each flight with its cheapest way home, which may be a 16-hour layover.
-        # Price the most promising outbounds with each of their returns and quote the best reasonable pair.
-        outbounds = {}
-        for minutes, price, (flight, legs, flights, prod) in candidates:
-            if flight.get("hash") not in outbounds or price < outbounds[flight.get("hash")][0]:
-                outbounds[flight.get("hash")] = (price, united_leg(flight, legs, flights), minutes, flight, prod)
-        first_pass = pick_round_trip([(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, pinned=bool(pinned))
-        if not first_pass:
-            return None, *NO_REASONABLE
-        intl = is_international(trip)
-        shortlist = sorted(outbounds.values(), key=lambda o: (bool(pinned) or leg_level(o[1], intl) or 9, o[0]))
-        shortlist = [o for o in shortlist if pinned or leg_level(o[1], intl)][:UA_OUTBOUNDS]
-        pairs = []
-        for price, out, minutes, flight, prod in shortlist if cart else []:
-            returns = await united_returns(tab, stream["request"], cart, flight, prod, wanted)
-            if not returns:
-                break       # United lists returns for the first outbound picked in a session, then comes back empty
-            pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
-        best = pick_round_trip(pairs, trip, pinned=bool(pinned))
-        if not best:
-            if pairs:
+        async def price_in(cabin):
+            wanted = UA_CABIN.get(cabin)
+            cabin_name = UA_CABIN_NAMES.get(cabin, cabin)
+            if not wanted:
+                return None, "cabin_unavailable", f"United doesn't sell {cabin_name}."
+            cart, matched, candidates = united_offers(stream["body"], wanted, pinned)
+            if not matched and not candidates and not pinned:
+                return None, "no_flights", "United has no flights on this route for these dates."
+            if pinned and not matched:
+                return None, "flights_not_found", f"United didn't offer {' / '.join(pinned)} on these dates."
+            if not candidates:
+                where = "these flights" if pinned else "this route"
+                return None, "cabin_unavailable", f"{cabin_name} isn't available on {where} for these dates."
+            # The outbound list prices each flight with its cheapest way home, which may be a 16-hour layover.
+            # Price the most promising outbounds with each of their returns and quote the best reasonable pair.
+            outbounds = {}
+            for minutes, price, (flight, legs, flights, prod) in candidates:
+                if flight.get("hash") not in outbounds or price < outbounds[flight.get("hash")][0]:
+                    outbounds[flight.get("hash")] = (price, united_leg(flight, legs, flights), minutes, flight, prod)
+            first_pass = pick_round_trip([(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, pinned=bool(pinned))
+            if not first_pass:
                 return None, *NO_REASONABLE
-            best = first_pass     # United wouldn't list the flights home: fall back to the outbound's own quote
-        total, out, back, _ = best
-        return {"price": total, "airline": "United", "fare_class": cabin_name, **out, "return": back}, "ok", None
+            intl = is_international(trip)
+            shortlist = sorted(outbounds.values(), key=lambda o: (bool(pinned) or leg_level(o[1], intl) or 9, o[0]))
+            shortlist = [o for o in shortlist if pinned or leg_level(o[1], intl)][:UA_OUTBOUNDS]
+            pairs = []
+            for price, out, minutes, flight, prod in shortlist if cart else []:
+                returns = await united_returns(tab, stream["request"], cart, flight, prod, wanted)
+                if not returns:
+                    break       # United lists returns for the first outbound picked in a session, then comes back empty
+                pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
+            best = pick_round_trip(pairs, trip, pinned=bool(pinned))
+            if not best:
+                if pairs:
+                    return None, *NO_REASONABLE
+                best = first_pass     # United wouldn't list the flights home: fall back to the outbound's own quote
+            total, out, back, _ = best
+            return {"price": total, "airline": "United", "fare_class": cabin_name, **out, "return": back}, "ok", None
+        return await climb_cabins(trip, "UA", "main", lambda c: UA_CABIN_NAMES.get(c, c), price_in)
     finally:
         await ctx.close()
 
 async def search_southwest(page, trip):
     """Southwest prices each direction on its own, so a round trip is the two halves added together."""
-    cabin = trip.get("cabin_class", "choice")
-    family = WN_CABIN.get(cabin)
-    cabin_name = WN_CABIN_NAMES.get(cabin, cabin)
-    if not family:
-        return None, "cabin_unavailable", f"Southwest doesn't sell {cabin_name}."
     pinned = flight_designators(trip.get("outbound_flights", ""))
     payload = {}
     tab = await page.context.new_page()
@@ -742,42 +760,48 @@ async def search_southwest(page, trip):
     if len(bounds) < 2:
         return None, "no_flights", "Southwest has no flights on this route for these dates."
 
-    def options(bound, want_pinned):
-        """(minutes, price, flights, depart, arrive, stops) for every flight that sells this fare."""
-        out = []
-        for det in bound.get("details", []):
-            flights = [f"WN{int(n)}" for n in det.get("flightNumbers", [])]
-            if want_pinned and pinned and flights != pinned:
-                continue
-            prod = ((det.get("fareProducts") or {}).get("ADULT") or {}).get(family) or {}
-            fare = (prod.get("fare") or {}).get("totalFare") or {}
-            if prod.get("availabilityStatus") != "AVAILABLE" or not fare.get("value"):
-                continue
-            out.append((det.get("totalDuration") or 0, float(fare["value"]), flights,
-                        det.get("departureTime", ""), det.get("arrivalTime", ""),
-                        max(len(det.get("segments", [])) - 1, 0), det))
-        return out
+    async def price_in(cabin):
+        family = WN_CABIN.get(cabin)
+        cabin_name = WN_CABIN_NAMES.get(cabin, cabin)
+        if not family:
+            return None, "cabin_unavailable", f"Southwest doesn't sell {cabin_name}."
+        def options(bound, want_pinned):
+            """(minutes, price, flights, depart, arrive, stops) for every flight that sells this fare."""
+            out = []
+            for det in bound.get("details", []):
+                flights = [f"WN{int(n)}" for n in det.get("flightNumbers", [])]
+                if want_pinned and pinned and flights != pinned:
+                    continue
+                prod = ((det.get("fareProducts") or {}).get("ADULT") or {}).get(family) or {}
+                fare = (prod.get("fare") or {}).get("totalFare") or {}
+                if prod.get("availabilityStatus") != "AVAILABLE" or not fare.get("value"):
+                    continue
+                out.append((det.get("totalDuration") or 0, float(fare["value"]), flights,
+                            det.get("departureTime", ""), det.get("arrivalTime", ""),
+                            max(len(det.get("segments", [])) - 1, 0), det))
+            return out
 
-    outbound = options(bounds[0], True)
-    if pinned and not outbound:
-        if not options(bounds[0], False):
+        outbound = options(bounds[0], True)
+        if pinned and not outbound:
+            if not options(bounds[0], False):
+                return None, "cabin_unavailable", f"{cabin_name} isn't available on this route for these dates."
+            return None, "flights_not_found", f"Southwest didn't offer {' / '.join(pinned)} on these dates."
+        ret = options(bounds[1], False)
+        if not outbound or not ret:
             return None, "cabin_unavailable", f"{cabin_name} isn't available on this route for these dates."
-        return None, "flights_not_found", f"Southwest didn't offer {' / '.join(pinned)} on these dates."
-    ret = options(bounds[1], False)
-    if not outbound or not ret:
-        return None, "cabin_unavailable", f"{cabin_name} isn't available on this route for these dates."
 
-    legs = lambda d: layovers_between((a.get("destinationAirportCode"), a.get("arrivalDateTime"), b.get("departureDateTime"))
-                                      for a, b in zip(d.get("segments", []), d.get("segments", [])[1:]))
-    leg = lambda o: {"flights": " / ".join(o[2]), "stops": str(o[5]), "depart_time": o[3], "arrive_time": o[4],
-                     "layovers": legs(o[6])}
-    # Every pairing is priced already (each half on its own), so weigh them all
-    best = pick_round_trip([(o[1] + r[1], leg(o), leg(r), o[0] + r[0]) for o in outbound for r in ret],
-                           trip, pinned=bool(pinned))
-    if not best:
-        return None, *NO_REASONABLE
-    price, out, back, _ = best
-    return {"price": price, "airline": "Southwest", "fare_class": cabin_name, **out, "return": back}, "ok", None
+        legs = lambda d: layovers_between((a.get("destinationAirportCode"), a.get("arrivalDateTime"), b.get("departureDateTime"))
+                                          for a, b in zip(d.get("segments", []), d.get("segments", [])[1:]))
+        leg = lambda o: {"flights": " / ".join(o[2]), "stops": str(o[5]), "depart_time": o[3], "arrive_time": o[4],
+                         "layovers": legs(o[6])}
+        # Every pairing is priced already (each half on its own), so weigh them all
+        best = pick_round_trip([(o[1] + r[1], leg(o), leg(r), o[0] + r[0]) for o in outbound for r in ret],
+                               trip, pinned=bool(pinned))
+        if not best:
+            return None, *NO_REASONABLE
+        price, out, back, _ = best
+        return {"price": price, "airline": "Southwest", "fare_class": cabin_name, **out, "return": back}, "ok", None
+    return await climb_cabins(trip, "WN", "choice", lambda c: WN_CABIN_NAMES.get(c, c), price_in)
 
 class AirportNotServed(Exception):
     pass
@@ -857,7 +881,10 @@ async def search_trip(page, trip):
             print(f"  No fares returned (page: {title!r})")
             await page.screenshot(path=str(BASE_DIR / f"debug_{trip['id']}.png"))
             return None, "error", f"Delta returned no results (page: {title})"
-        return parse_offers(offers[0], trip)   # guarded_search prints the outcome
+        async def price_in(cabin):
+            return parse_offers(offers[0], {**trip, "cabin_class": cabin})
+        return await climb_cabins(trip, "DL", "main_classic",
+                                  lambda c: BRAND_NAMES.get(CABIN_TO_BRAND.get(c, "CMAIN"), c), price_in)
     except AirportNotServed as e:
         print(f"  Delta's search doesn't offer airport {e}")
         return None, "airport_not_served", f"Delta doesn't fly to or from {e}."
