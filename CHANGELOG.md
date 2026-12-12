@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.1 (2026-12-12)
+
+- The options saved with each check are now the *contenders*: every option that no other beats or ties on price,
+  stops and time alike (at most 25). Whatever the dials, the winner is always among them. The first any-airline dry
+  run kept the 15 cheapest instead, and 13 near-identical Southwest pairings crowded out Delta and United.
+
 ## 1.11.0 (2026-12-12)
 
 - **Your priorities:** three amp-style dials on My trips, for price, stops and trip length, each 1 to 11 (default

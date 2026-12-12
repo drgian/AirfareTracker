@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -431,7 +431,7 @@ def leg_level(leg, international):
 # The tracker saves every option it found, and the API re-picks per user with their own dials.
 DEFAULT_WEIGHTS = {"price": 6, "stops": 5, "length": 5}
 FASTEST_WEIGHTS = {"price": 3, "stops": 5, "length": 11}   # trips added with the old "Fastest" choice
-MAX_OPTIONS = 15
+MAX_OPTIONS = 25          # contenders kept per check; in practice a handful
 
 def score_options(options, weights):
     """options: dicts with price / stops / minutes. Returns them best first."""
@@ -444,6 +444,16 @@ def score_options(options, weights):
     score = lambda o: (w["price"] * (o["price"] / cheapest - 1) / 0.10 + w["stops"] * (o["stops"] - fewest)
                        + w["length"] * (o["minutes"] - shortest) / 120)
     return sorted(options, key=lambda o: (score(o), o["price"]))
+
+def keep_contenders(options):
+    """Drop every option that another beats or ties on price, stops and time alike. Whatever the dials, the winner
+    is always among the rest (the score only rises with each measure), so this is all the API needs to keep."""
+    key = lambda o: (o["price"], o["stops"], o["minutes"])
+    kept = []
+    for o in sorted(options, key=key):
+        if not any(k["price"] <= o["price"] and k["stops"] <= o["stops"] and k["minutes"] <= o["minutes"] for k in kept):
+            kept.append(o)
+    return kept[:MAX_OPTIONS]
 
 def stop_count(leg):
     return int(leg.get("stops") or 0) if leg else 0
@@ -484,9 +494,7 @@ def quote(pairs, trip, pinned, airline, fare_class):
         o.update(airline=airline, fare=fare_class)
         o.pop("level")
     best = score_options(options, trip_weights(trip))[0]
-    options = sorted(options, key=lambda o: o["price"])[:MAX_OPTIONS]
-    if best not in options:
-        options.append(best)
+    options = keep_contenders(options)
     return {"price": best["price"], "airline": airline, "fare_class": fare_class, **best["out"],
             "return": best["back"], "options": options}
 
@@ -987,9 +995,7 @@ async def search_any(page, trip):
             return None, *NO_REASONABLE
         return None, "no_flights", "None of the airlines we check fly this route on these dates."
     best = score_options(options, trip_weights(trip))[0]
-    options = sorted(options, key=lambda o: o["price"])[:MAX_OPTIONS]
-    if best not in options:
-        options.append(best)
+    options = keep_contenders(options)
     return {"price": best["price"], "airline": best["airline"], "fare_class": best["fare"], **best["out"],
             "return": best["back"], "options": options}, "ok", None
 
