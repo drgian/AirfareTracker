@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.10.2"
+VERSION = "1.11.0"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -68,6 +68,8 @@ ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_stops TEXT;
 ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_depart_time TEXT;
 ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_arrive_time TEXT;
 ALTER TABLE price_history ADD COLUMN IF NOT EXISTS return_layovers TEXT;
+-- every reasonable round trip the check found, so each user's dials can pick among them
+ALTER TABLE price_history ADD COLUMN IF NOT EXISTS options JSONB;
 CREATE TABLE IF NOT EXISTS route_status (
     route_id   TEXT PRIMARY KEY,
     status     TEXT NOT NULL,
@@ -333,11 +335,10 @@ def parse_offers(data, trip):
     best = None
     if candidates:
         # Only the outbound is known here, so the reasonable-itinerary rules can only judge that half
-        picked = pick_round_trip([(price, delta_leg(t, flights), None, minutes)
-                                  for minutes, price, t, flights in candidates], trip, pinned=bool(pinned))
-        if not picked:
+        best = quote([(price, delta_leg(t, flights), None, minutes) for minutes, price, t, flights in candidates],
+                     trip, bool(pinned), "Delta", BRAND_NAMES.get(brand, brand))
+        if not best:
             return None, *NO_REASONABLE
-        best = {"price": picked[0], "airline": "Delta", "fare_class": BRAND_NAMES.get(brand, brand), **picked[1]}
     if pinned and not matched:
         return None, "flights_not_found", f"Delta didn't offer {' / '.join(pinned)} on these dates."
     if not best:
@@ -345,7 +346,7 @@ def parse_offers(data, trip):
         return None, "cabin_unavailable", f"{BRAND_NAMES.get(brand, brand)} isn't available on {where} for these dates."
     return best, "ok", None
 
-AIRLINE_NAMES = {"DL": "Delta", "AA": "American", "UA": "United", "WN": "Southwest"}
+AIRLINE_NAMES = {"DL": "Delta", "AA": "American", "UA": "United", "WN": "Southwest", "ANY": "Any airline"}
 # Each airline's own product names for the cabins we offer
 AA_CABIN = {"basic": "BASIC_ECONOMY", "main": "COACH", "main_extra": "COACH_PLUS", "business": "BUSINESS"}
 AA_CABIN_NAMES = {"basic": "Basic Economy", "main": "Main Cabin", "main_extra": "Main Cabin Extra", "business": "Business"}
@@ -377,6 +378,8 @@ async def climb_cabins(trip, airline, default, name, price_in):
         if result[1] != "cabin_unavailable":
             if result[0] and cabin != asked:
                 result[0]["fare_class"] = f"{name(cabin)} ({name(asked)} unavailable)"
+                for o in result[0].get("options", []):
+                    o["fare"] = result[0]["fare_class"]
             return result
         first = first or result
     return first     # nothing at or above the trip's class: report its own class as unavailable
@@ -421,17 +424,71 @@ def leg_level(leg, international):
         return 1 if all(m <= 180 for m in waits) else 2
     return 3 if stops == 2 and international else None
 
-def pick_round_trip(pairs, trip, pinned=False):
-    """pairs: (total price, outbound leg, return leg, minutes) -> the pair to quote, or None.
-    A pinned outbound is the traveller's own choice, so only the flight home is held to the rules."""
-    intl, fastest = is_international(trip), trip.get("preference") == "fastest" and not pinned
-    ranked = []
+# ── Choosing among the reasonable ones: each user's three dials (1-11) ──
+# Every reasonable round trip is scored in plain units and the lowest total wins:
+#   price: each 10% over the cheapest option = 1 point;  stops: each extra stop = 1;  length: each 2 extra hours = 1
+# Each is multiplied by its dial. At the default 6/5/5 you'd pay about 8% more to save a stop or two hours.
+# The tracker saves every option it found, and the API re-picks per user with their own dials.
+DEFAULT_WEIGHTS = {"price": 6, "stops": 5, "length": 5}
+FASTEST_WEIGHTS = {"price": 3, "stops": 5, "length": 11}   # trips added with the old "Fastest" choice
+MAX_OPTIONS = 15
+
+def score_options(options, weights):
+    """options: dicts with price / stops / minutes. Returns them best first."""
+    if not options:
+        return []
+    cheapest = min(o["price"] for o in options) or 1
+    fewest = min(o["stops"] for o in options)
+    shortest = min(o["minutes"] for o in options)
+    w = {k: weights.get(k, v) for k, v in DEFAULT_WEIGHTS.items()}
+    score = lambda o: (w["price"] * (o["price"] / cheapest - 1) / 0.10 + w["stops"] * (o["stops"] - fewest)
+                       + w["length"] * (o["minutes"] - shortest) / 120)
+    return sorted(options, key=lambda o: (score(o), o["price"]))
+
+def stop_count(leg):
+    return int(leg.get("stops") or 0) if leg else 0
+
+def round_trip_options(pairs, trip, pinned=False):
+    """pairs: (total price, outbound leg, return leg, minutes) -> the reasonable ones as option dicts, all at the
+    best level on offer (see the rules above). A pinned outbound is the traveller's own choice, so only the flight
+    home is held to the rules. A missing return (Delta, for now) is assumed to mirror the outbound."""
+    intl = is_international(trip)
+    found = []
     for price, out, back, minutes in pairs:
         levels = [1 if pinned else leg_level(out, intl), leg_level(back, intl) if back else 1]
         if None in levels:
             continue
-        ranked.append(((max(levels), minutes, price) if fastest else (max(levels), price, minutes), (price, out, back, minutes)))
-    return min(ranked, key=lambda r: r[0])[1] if ranked else None
+        stops = stop_count(out) + (stop_count(back) if back else stop_count(out))
+        found.append({"level": max(levels), "price": price, "stops": stops,
+                      "minutes": minutes if back else minutes * 2, "out": out, "back": back})
+    if not found:
+        return []
+    best_level = min(o["level"] for o in found)
+    return [o for o in found if o["level"] == best_level]
+
+def trip_weights(trip):
+    return FASTEST_WEIGHTS if trip.get("preference") == "fastest" else DEFAULT_WEIGHTS
+
+def pick_round_trip(pairs, trip, pinned=False):
+    """The pair to quote under the trip's default dials, or None when nothing is reasonable."""
+    ranked = score_options(round_trip_options(pairs, trip, pinned), trip_weights(trip))
+    return (ranked[0]["price"], ranked[0]["out"], ranked[0]["back"], ranked[0]["minutes"]) if ranked else None
+
+def quote(pairs, trip, pinned, airline, fare_class):
+    """The result dict for the best pair, carrying every reasonable option (cheapest MAX_OPTIONS) for the API
+    to re-pick with each user's own dials. None when nothing is reasonable."""
+    options = round_trip_options(pairs, trip, pinned)
+    if not options:
+        return None
+    for o in options:
+        o.update(airline=airline, fare=fare_class)
+        o.pop("level")
+    best = score_options(options, trip_weights(trip))[0]
+    options = sorted(options, key=lambda o: o["price"])[:MAX_OPTIONS]
+    if best not in options:
+        options.append(best)
+    return {"price": best["price"], "airline": airline, "fare_class": fare_class, **best["out"],
+            "return": best["back"], "options": options}
 
 AA_OUTBOUNDS = 2          # outbound flights whose returns we price; each is a click-through on aa.com
 AA_SELECT = {"BASIC_ECONOMY": "basic-economy", "COACH": "coach", "COACH_PLUS": "coach-plus", "BUSINESS": "business"}
@@ -592,13 +649,10 @@ async def search_american(page, trip):
                 print("  (American's return prices look like differences, not totals; using the outbound's quote)")
                 returns = []
             pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
-        best = pick_round_trip(pairs, trip, pinned=bool(pinned))
-        if not best:
-            if pairs:
-                return None, *NO_REASONABLE
-            best = first_pass     # American wouldn't show the flights home: fall back to the outbound's own quote
-        total, out, back, _ = best
-        return {"price": total, "airline": "American", "fare_class": cabin_name, **out, "return": back}, "ok", None
+        # American wouldn't show the flights home: fall back to the outbound list's own quotes
+        best = quote(pairs or [(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, bool(pinned),
+                     "American", cabin_name)
+        return (best, "ok", None) if best else (None, *NO_REASONABLE)
     return await climb_cabins(trip, "AA", "main", lambda c: AA_CABIN_NAMES.get(c, c), price_in)
 
 def united_offers(body, wanted, pinned=()):
@@ -726,13 +780,10 @@ async def search_united(page, trip):
                 if not returns:
                     break       # United lists returns for the first outbound picked in a session, then comes back empty
                 pairs += [(total, out, back, minutes + back_minutes) for total, back, back_minutes in returns]
-            best = pick_round_trip(pairs, trip, pinned=bool(pinned))
-            if not best:
-                if pairs:
-                    return None, *NO_REASONABLE
-                best = first_pass     # United wouldn't list the flights home: fall back to the outbound's own quote
-            total, out, back, _ = best
-            return {"price": total, "airline": "United", "fare_class": cabin_name, **out, "return": back}, "ok", None
+            # United wouldn't list the flights home: fall back to the outbound list's own quotes
+            best = quote(pairs or [(o[0], o[1], None, o[2]) for o in outbounds.values()], trip, bool(pinned),
+                         "United", cabin_name)
+            return (best, "ok", None) if best else (None, *NO_REASONABLE)
         return await climb_cabins(trip, "UA", "main", lambda c: UA_CABIN_NAMES.get(c, c), price_in)
     finally:
         await ctx.close()
@@ -811,12 +862,9 @@ async def search_southwest(page, trip):
         leg = lambda o: {"flights": " / ".join(o[2]), "stops": str(o[5]), "depart_time": o[3], "arrive_time": o[4],
                          "layovers": legs(o[6])}
         # Every pairing is priced already (each half on its own), so weigh them all
-        best = pick_round_trip([(o[1] + r[1], leg(o), leg(r), o[0] + r[0]) for o in outbound for r in ret],
-                               trip, pinned=bool(pinned))
-        if not best:
-            return None, *NO_REASONABLE
-        price, out, back, _ = best
-        return {"price": price, "airline": "Southwest", "fare_class": cabin_name, **out, "return": back}, "ok", None
+        best = quote([(o[1] + r[1], leg(o), leg(r), o[0] + r[0]) for o in outbound for r in ret],
+                     trip, bool(pinned), "Southwest", cabin_name)
+        return (best, "ok", None) if best else (None, *NO_REASONABLE)
     return await climb_cabins(trip, "WN", "choice", lambda c: WN_CABIN_NAMES.get(c, c), price_in)
 
 class AirportNotServed(Exception):
@@ -910,6 +958,40 @@ async def search_trip(page, trip):
         return None, "error", str(e).splitlines()[0][:200]
     finally:
         page.remove_listener("response", on_response)
+
+ANY_ORDER = ["DL", "UA", "AA", "WN"]
+DEFAULT_CABINS = {"DL": "main_classic", "AA": "main", "UA": "main", "WN": "choice"}   # the class just above basic
+
+async def search_any(page, trip):
+    """No airline picked: search each one in its class just above basic, pool every reasonable round trip,
+    and quote the best under the trip's default dials (the API re-picks per user)."""
+    searches = {"DL": search_trip, "AA": search_american, "UA": search_united, "WN": search_southwest}
+    options, outcomes = [], {}
+    for i, code in enumerate(random.sample(ANY_ORDER, len(ANY_ORDER))):
+        if i:
+            await asyncio.sleep(search_gap())
+        print(f"  · {AIRLINE_NAMES[code]}")
+        sub = {**trip, "airline": code, "cabin_class": DEFAULT_CABINS[code], "outbound_flights": ""}
+        result, status, detail = await guarded_search(searches[code], page, sub)
+        if status == "error":       # one retry, as for any other search
+            await asyncio.sleep(search_gap())
+            result, status, detail = await guarded_search(searches[code], page, sub)
+        outcomes[code] = (status, detail)
+        if result:
+            options += result.get("options") or []
+    if not options:
+        statuses = {st for st, _ in outcomes.values()}
+        if "error" in statuses:
+            return None, "error", "; ".join(f"{AIRLINE_NAMES[c]}: {d}" for c, (st, d) in outcomes.items() if st == "error")[:200]
+        if "no_reasonable_flights" in statuses:
+            return None, *NO_REASONABLE
+        return None, "no_flights", "None of the airlines we check fly this route on these dates."
+    best = score_options(options, trip_weights(trip))[0]
+    options = sorted(options, key=lambda o: o["price"])[:MAX_OPTIONS]
+    if best not in options:
+        options.append(best)
+    return {"price": best["price"], "airline": best["airline"], "fare_class": best["fare"], **best["out"],
+            "return": best["back"], "options": options}, "ok", None
 
 async def guarded_search(search, page, trip):
     """Run one airline's search, turning anything unexpected into an error result with a screenshot."""
@@ -1038,7 +1120,7 @@ async def scrape_trips(cfg, trips):
                 airline = trip.get("airline", "DL")
                 print(f"\n── {trip.get('label', trip['id'])} ({AIRLINE_NAMES.get(airline, airline)}) ──")
                 search = {"AA": search_american, "UA": search_united,
-                          "WN": search_southwest}.get(airline, search_trip)
+                          "WN": search_southwest, "ANY": search_any}.get(airline, search_trip)
                 for attempt in range(2):
                     results[trip["id"]] = await guarded_search(search, page, trip)
                     if results[trip["id"]][1] != "error":
@@ -1242,7 +1324,8 @@ async def run_research(cfg, conn, page):
                 "airline": item["airline"], "origin": item["origin"], "destination": item["destination"],
                 "travel_date": item["departure_date"].isoformat(), "return_date": item["return_date"].isoformat(),
                 "cabin_class": item["cabin_class"], "preference": item["preference"], "outbound_flights": ""}
-        search = {"AA": search_american, "UA": search_united}.get(item["airline"], search_trip)
+        search = {"AA": search_american, "UA": search_united, "WN": search_southwest,
+                  "ANY": search_any}.get(item["airline"], search_trip)
         print(f"\n── research: {trip['label']} ──")
         for attempt in range(2):        # airlines occasionally return an empty page; one retry, as elsewhere
             result, status, detail = await guarded_search(search, page, trip)
@@ -1608,12 +1691,12 @@ def record_result(conn, cfg, trip, outcome, legacy, source="scheduled"):
     conn.execute(
         "INSERT INTO price_history "
         "(trip_id, scraped_at, price_usd, airline, stops, depart_time, arrive_time, notes, flights, source, layovers, "
-        "return_flights, return_stops, return_depart_time, return_arrive_time, return_layovers) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        "return_flights, return_stops, return_depart_time, return_arrive_time, return_layovers, options) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (trip["id"], now, result["price"], result["airline"], result["stops"], result["depart_time"],
          result["arrive_time"], result["fare_class"], result["flights"], source, result.get("layovers"),
          back.get("flights"), back.get("stops"), back.get("depart_time"), back.get("arrive_time"),
-         back.get("layovers")))
+         back.get("layovers"), json.dumps(result.get("options")) if result.get("options") else None))
     fire_alerts(cfg, conn, alert_recipients(cfg, conn, trip, legacy), trip,
                 result["price"], prev["price_usd"] if prev else None)
     return True

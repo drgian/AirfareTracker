@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-VERSION       = "1.9.0"
+VERSION       = "1.11.0"
 DATABASE_URL  = os.environ.get("DATABASE_URL", "dbname=flighttracker")
 APP_URL       = os.environ.get("APP_URL", "https://flightfare.io/")
 API_URL       = os.environ.get("API_URL", "https://api.flightfare.io")   # where Apple posts back to
@@ -826,9 +826,11 @@ def research_data(route_id: int, user=Depends(research_user), conn=Depends(db)):
 # ── Trips ─────────────────────────────────────────────────────────────────────
 FLIGHT_RE  = re.compile(r"([A-Z0-9]{2})\s*(\d{1,4})")
 # Each airline sells its own cabins, so the choice of airline decides which cabins are on offer
-AIRLINES   = {"DL": "Delta Air Lines", "AA": "American Airlines", "UA": "United Airlines",
+AIRLINES   = {"ANY": "Any airline", "DL": "Delta Air Lines", "AA": "American Airlines", "UA": "United Airlines",
               "WN": "Southwest Airlines"}
 CABINS     = {
+    # Any airline: each one is searched in its class just above basic (Main Classic, Main Cabin, Economy, Choice)
+    "ANY": {"standard": "Standard (one above basic)"},
     "DL": {"main_basic": "Main Basic", "main_classic": "Main Classic", "main_extra": "Main Extra",
            "comfort": "Comfort+", "first": "First"},
     "AA": {"basic": "Basic Economy", "main": "Main Cabin", "main_extra": "Main Cabin Extra",
@@ -838,7 +840,7 @@ CABINS     = {
     "WN": {"basic": "Basic", "choice": "Choice", "choice_preferred": "Choice Preferred",
            "choice_extra": "Choice Extra"},
 }
-DEFAULT_CABIN = {"DL": "main_classic", "AA": "main", "UA": "main", "WN": "choice"}
+DEFAULT_CABIN = {"ANY": "standard", "DL": "main_classic", "AA": "main", "UA": "main", "WN": "choice"}
 
 class TripIn(BaseModel):
     origin: str
@@ -869,12 +871,60 @@ def normalize_flights(raw: str) -> str:
         raise HTTPException(400, "Enter flight numbers like DL2547 / DL66 (up to 4), or leave it blank.")
     return " / ".join(f"{c}{int(n)}" for c, n in flights)
 
+# ── Each user's dials ──
+# Price / stops / trip length, each 1-11. Every check saves all the reasonable round trips it found (see the
+# tracker), and each user's trips show the one that best fits their own dials. Kept in step with
+# score_options() in tracker.py: 10% over the cheapest, one extra stop, or two extra hours = one point, times the dial.
+DEFAULT_PREFS = {"price": 6, "stops": 5, "length": 5}
+
+def user_prefs(conn, user_id):
+    row = conn.execute("SELECT prefs FROM users WHERE id=%s", (user_id,)).fetchone()
+    return {**DEFAULT_PREFS, **((row or {}).get("prefs") or {})}
+
+def best_option(options, prefs):
+    cheapest = min(o["price"] for o in options) or 1
+    fewest = min(o["stops"] for o in options)
+    shortest = min(o["minutes"] for o in options)
+    score = lambda o: (prefs["price"] * (o["price"] / cheapest - 1) / 0.10 + prefs["stops"] * (o["stops"] - fewest)
+                       + prefs["length"] * (o["minutes"] - shortest) / 120)
+    return min(options, key=lambda o: (score(o), o["price"]))
+
+def apply_prefs(row, prefs):
+    """Swap a history row's flights for the option that best fits these dials."""
+    options = row.pop("options", None)
+    if not options:
+        return row
+    o = best_option(options, prefs)
+    out, back = o.get("out") or {}, o.get("back") or {}
+    row.update(price=o["price"], airline=o.get("airline"), notes=o.get("fare"), stops=out.get("stops"),
+               depart_time=out.get("depart_time"), arrive_time=out.get("arrive_time"), flights=out.get("flights"),
+               layovers=out.get("layovers"), return_flights=back.get("flights"), return_stops=back.get("stops"),
+               return_depart_time=back.get("depart_time"), return_arrive_time=back.get("arrive_time"),
+               return_layovers=back.get("layovers"))
+    return row
+
+class PrefsIn(BaseModel):
+    price: int = Field(ge=1, le=11)
+    stops: int = Field(ge=1, le=11)
+    length: int = Field(ge=1, le=11)
+
+@app.get("/me/prefs")
+def get_prefs(user=Depends(current_user), conn=Depends(db)):
+    return user_prefs(conn, user["id"])
+
+@app.put("/me/prefs")
+def set_prefs(body: PrefsIn, user=Depends(current_user), conn=Depends(db)):
+    conn.execute("UPDATE users SET prefs=%s WHERE id=%s", (json.dumps(body.model_dump()), user["id"]))
+    return body.model_dump()
+
 def trip_out(conn, t):
     history = conn.execute(
-        "SELECT scraped_at, price_usd AS price, stops, depart_time, arrive_time, notes, flights, layovers, "
-        "return_flights, return_stops, return_depart_time, return_arrive_time, return_layovers "
+        "SELECT scraped_at, price_usd AS price, airline, stops, depart_time, arrive_time, notes, flights, layovers, "
+        "return_flights, return_stops, return_depart_time, return_arrive_time, return_layovers, options "
         "FROM price_history WHERE trip_id=%s AND price_usd IS NOT NULL ORDER BY scraped_at",
         (t["route_id"],)).fetchall()
+    prefs = user_prefs(conn, t["user_id"])
+    history = [apply_prefs(h, prefs) for h in history]
     status = conn.execute("SELECT status, detail, checked_at FROM route_status WHERE route_id=%s",
                           (t["route_id"],)).fetchone()
     pending = conn.execute(
@@ -925,7 +975,7 @@ def add_trip(body: TripIn, user=Depends(current_user), conn=Depends(db)):
         raise HTTPException(400, "The return date must be after the departure date.")
     airline = body.airline.strip().upper() or "DL"
     if airline not in AIRLINES:
-        raise HTTPException(400, "Choose Delta, American or United.")
+        raise HTTPException(400, "Choose an airline, or Any airline.")
     if body.travel_date > date.today() + timedelta(days=330):
         raise HTTPException(400, "Airlines only sell flights about 11 months ahead.")
     flights = normalize_flights(body.outbound_flights)
@@ -950,7 +1000,7 @@ def add_trip(body: TripIn, user=Depends(current_user), conn=Depends(db)):
         key = f"{flights}|{body.cabin_class}" + ("|fastest" if preference == "fastest" else "")
         suffix = hashlib.sha1(key.encode()).hexdigest()[:6]
         # Delta routes keep their original ids so their price history carries over
-        prefix = "" if airline == "DL" else airline.lower() + "-"
+        prefix = "" if airline == "DL" else airline.lower() + "-"      # any-, aa-, ua-, wn-
         route_id = f"{prefix}{origin}-{dest}-{body.travel_date}-{body.return_date}-{suffix}".lower()
     label = body.label.strip() or f"{dest} {body.travel_date:%b} {body.travel_date.day}"
     try:

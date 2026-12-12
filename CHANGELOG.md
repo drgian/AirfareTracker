@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.11.0 (2026-12-12)
+
+- **Your priorities:** three amp-style dials on My trips, for price, stops and trip length, each 1 to 11 (default
+  6 / 5 / 5), saved per user (`users.prefs`, `GET/PUT /me/prefs`). They replace the Cheapest/Fastest choice on
+  every trip. Scoring, in plain units: 10% over the cheapest option, one extra stop, or two extra hours each count
+  one point, times the dial; lowest total wins. The layover rules still decide which options are eligible at all.
+- Each check now saves every reasonable round trip it found (`price_history.options`, up to 15 plus the winner),
+  and the API re-picks each history row with the viewing user's dials, so turning a dial re-ranks trips instantly
+  with no new search. Two users sharing a route can see different flights. Alerts and summary emails still use
+  the default 6 / 5 / 5 pick.
+- **Any airline:** a new first (and default) choice when adding a trip. The tracker searches Delta, United,
+  American and Southwest in their class just above basic (in random order), pools the options and the dials pick
+  the winner; the card shows the winning airline's logo and names it on the Fare line. Delta returns aren't read
+  yet, so a Delta option assumes the flight home mirrors the outbound (same stops, same time).
+
 ## 1.10.2 (2026-12-12)
 
 - American: going back from the flight-home list to try a second outbound timed out (aa.com changes pages without a
