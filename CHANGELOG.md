@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.5 (2026-12-12)
+
+- Admin tab: your own priority dials (with "Back to 6 / 5 / 5"), and a "Reset priorities" action on every user
+  (`POST /admin/users/{id}/prefs/reset`), which puts them back to 6 / 5 / 5 and shows them the dials popup again on
+  their next visit. Resetting yourself opens it straight away.
+
 ## 1.11.4 (2026-12-12)
 
 - The amp looks used: grain and fine scratches in the faceplate, rubbed-pale patches and worn corners, flaking

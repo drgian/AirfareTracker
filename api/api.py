@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-VERSION       = "1.11.2"
+VERSION       = "1.11.5"
 DATABASE_URL  = os.environ.get("DATABASE_URL", "dbname=flighttracker")
 APP_URL       = os.environ.get("APP_URL", "https://flightfare.io/")
 API_URL       = os.environ.get("API_URL", "https://api.flightfare.io")   # where Apple posts back to
@@ -693,6 +693,13 @@ def admin_set_disabled(user_id: int, body: DisableIn, user=Depends(admin_user), 
         conn.execute("DELETE FROM sessions WHERE user_id=%s", (user_id,))     # signed out everywhere
         conn.execute("DELETE FROM login_tokens WHERE user_id=%s AND used_at IS NULL", (user_id,))
     return {"email": row["email"], "disabled": body.disabled}
+
+@app.post("/admin/users/{user_id}/prefs/reset")
+def admin_reset_prefs(user_id: int, user=Depends(admin_user), conn=Depends(db)):
+    """Back to 6 / 5 / 5, and the dials pop up for them again on their next visit."""
+    if not conn.execute("UPDATE users SET prefs=NULL WHERE id=%s RETURNING id", (user_id,)).fetchone():
+        raise HTTPException(404, "User not found.")
+    return {"ok": True}
 
 @app.delete("/admin/users/{user_id}")
 def admin_delete_user(user_id: int, user=Depends(admin_user), conn=Depends(db)):
