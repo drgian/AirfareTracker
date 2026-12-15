@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.7 (2026-12-15)
+
+- When a page load can't reach the server (typically a phone waking a background tab before its network is back),
+  reads are retried twice, 1 s and 2 s apart, before showing "Can't reach FlightFare" or emailing the admin.
+  Saves and other changes are not retried, so nothing is ever submitted twice.
+
 ## 1.11.6 (2026-12-12)
 
 - Trip cards: a status that wraps onto two lines on phones ("No flights with reasonable layovers") is now centred
