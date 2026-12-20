@@ -22,7 +22,7 @@ import psycopg
 from psycopg.rows import dict_row
 from playwright.async_api import async_playwright
 
-VERSION = "1.11.1"
+VERSION = "1.11.8"
 
 def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -171,13 +171,18 @@ def alert_recipients(cfg, conn, trip, legacy):
 DIGEST_AFTER_HOUR = 12     # the day's summary goes out with the afternoon/evening check
 DIGEST_MAX_WAIT    = timedelta(hours=26)
 
+def dollars(price):
+    """Emails quote whole dollars, so that is the precision a price change is judged at."""
+    return int(round(price))
+
 def fire_alerts(cfg, conn, recipients, trip, new_price, prev_price):
     """Queue the change for the daily summary; email at once only when a target price is newly met."""
     origin, dest = trip["origin"], trip["destination"]
     airline = AIRLINE_NAMES.get(trip.get("airline", "DL"), trip.get("airline", ""))
     route = f"{airline} {origin} → {dest}  |  {trip['travel_date']} – {trip.get('return_date', '')}"
     for email, (threshold, link) in recipients.items():
-        if prev_price and new_price != prev_price:
+        # A move of a few cents would read as "$626 → $626", so it isn't a change
+        if prev_price and dollars(new_price) != dollars(prev_price):
             conn.execute("INSERT INTO price_alerts (email, route_id, label, route, prev_price, new_price, link) "
                          "VALUES (%s,%s,%s,%s,%s,%s,%s)",
                          (email, trip["id"], trip.get("label"), route, prev_price, new_price, link))
@@ -221,13 +226,21 @@ def send_digests(cfg, conn, force=False):
         summaries = []
         for t in trips_moved.values():
             start, end = t["first"]["prev_price"], t["last"]["new_price"]
-            summaries.append((end - start, t, start, end))
+            # A fare that moved and came back by summary time has nothing to report: never a "$0" line
+            if dollars(end) != dollars(start):
+                summaries.append((dollars(end) - dollars(start), t, start, end))
+        if not summaries:
+            # Nothing moved on balance: settle the held rows without emailing anyone
+            conn.execute("UPDATE price_alerts SET sent_at=%s WHERE id = ANY(%s) AND sent_at IS NULL",
+                         (utcnow(), [r["id"] for r in items]))
+            print(f"  {email}: every change netted to $0, no summary sent")
+            continue
         summaries.sort(key=lambda x: x[0])
         down = sum(1 for d, *_ in summaries if d < 0)
         up = sum(1 for d, *_ in summaries if d > 0)
         bits = [b for b in (f"{down} down" if down else "", f"{up} up" if up else "") if b]
         n = len(summaries)
-        subject = f"FlightFare: {n} trip{'s' if n > 1 else ''} changed price ({', '.join(bits) or 'no net change'})"
+        subject = f"FlightFare: {n} trip{'s' if n > 1 else ''} changed price ({', '.join(bits)})"
         lines = ["Here's what moved since your last summary:", ""]
         for delta, t, start, end in summaries:
             r = t["last"]

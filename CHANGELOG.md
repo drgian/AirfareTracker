@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11.8 (2026-12-19)
+
+- Fixed: a price summary email could report a change of $0. A fare that moved and was back where it started by
+  the time the summary went out (say $500 → $520 → $500) was still listed, as "$500 → $500  -$0", and a move of a
+  few cents was listed as a change between two identical whole-dollar prices. Changes are now judged in whole
+  dollars, the way the emails show them; trips with no net change are left out of the summary, and when nothing
+  is left no email or notification is sent at all.
+
 ## 1.11.7 (2026-12-15)
 
 - When a page load can't reach the server (typically a phone waking a background tab before its network is back),
